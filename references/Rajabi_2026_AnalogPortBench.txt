@@ -1,0 +1,412 @@
+                                        ANALOGPORTBENCH: Benchmarking LLMs on
+                                                       Analog Circuit Porting
+
+                                                        Saeid Rajabi, Aly Moussa, Vishal Saxena, Chengmo Yang, and Satwik Patnaik
+                                                                                Department of Electrical & Computer Engineering
+                                                                                     University of Delaware, Newark, DE, USA
+
+                                                                            {srajabi, amoussa, vsaxena, chengmo, satwik}@udel.edu
+
+arXiv:2610.33088v1 [cs.AR] 21 Oct 2026     Abstract--Analog circuit design still relies heavily on expert  process node. Porting from one process node to another raises
+                                        knowledge, and porting proven designs to new process nodes         two challenges. First, reduced voltage headroom can make the
+                                        is a recurring bottleneck. As a lower supply reduces available     original topology not work, so the AI model may need to
+                                        voltage headroom, a working topology may require redesign or       change it. Second, some specifications are unattainable, so the
+                                        fail to meet specifications. While large language models (LLMs)    AI model should declare them infeasible instead of returning
+                                        have begun to generate and optimize analog circuits, existing      a failing circuit [24], [25]. In software, the most related task is
+                                        benchmarks focus on one process node and assume feasible           version-aware code migration [26], where working code must
+                                        specifications. To bridge this gap, we introduce ANALOGPORT-       be re-targeted to an environment that breaks the old solution,
+                                        BENCH, a benchmark of 54 tasks for porting ten circuits,           and correctness is checked by execution. Analog porting adds
+                                        from current mirrors to telescopic amplifiers, from a 0.18 µm      a twist that software lacks, since physics decides whether a
+                                        process to the open-source SKY130 PDK. Tasks range from a          valid port exists at all.
+                                        direct port through a reduced supply and harder specifications
+                                        to infeasible ones, and every feasible task has a reference           Before LLMs can be trusted to port analog designs, their
+                                        design verified at five process corners. Evaluating six frontier   ability to do so must be measured systematically. To ad-
+                                        LLMs at two reasoning levels, with and without simulation          dress this need, this work presents ANALOGPORTBENCH, a
+                                        feedback, we find that models port simple circuits but rarely re-  simulation-based benchmark for analog porting. In each task,
+                                        design headroom-sensitive amplifiers, seldom recognize infeasible  an LLM ports a working 0.18 µm design to the open-source
+                                        specifications, and gain more from simulation feedback than        SKY130 process at a supply of 1.8 V or 1.2 V. The benchmark
+                                        from more samples or reasoning. Code and data are available at     contains multiple task tiers that separate the effect of the
+                                        github.com/saeidrajabii/AnalogPortBench.                           process node from that of the supply voltage. It also includes
+                                                                                                           tasks with infeasible specifications to test whether an LLM
+                                           Index Terms--Analog circuit design, LLMs, Benchmarking          can recognize that no valid design exists.
+
+                                                                  I. INTRODUCTION                             Overall, this work makes the following contributions:
+
+                                           Analog circuits connect every electronic system to the          · ANALOGPORTBENCH, a porting benchmark of 54 tasks
+                                        physical world, with amplifiers, references, current mirrors,        over ten circuits, organized in three circuit difficulty grades
+                                        and bias networks sitting between sensors, converters, and           and four task tiers, with reference designs verified at five
+                                        digital logic. Unlike digital blocks, they are still custom-         process corners and four infeasible tasks.
+                                        designed, with an expert balancing gain, bandwidth, stability,
+                                        power, and voltage headroom against transistor nonidealities.      · A systematic, open-source evaluation flow based on
+                                        A recurring part of this process is porting, in which a block        SKY130 [27] and ngspice [28] that checks each generated
+                                        that meets its specifications in one process node is moved to        design step by step, from netlist validity to every specifica-
+                                        the next, often together with a lower supply. This process is        tion limit.
+                                        non-trivial because, for example, when the supply drops from
+                                        1.8 V to 1.2 V, a stack of five devices that fit comfortably may   · A study of six representative LLMs at two reasoning levels,
+                                        leave no room for saturation, and the designer must re-bias,         with and without simulation feedback, that answers five
+                                        fold the stack, or concede that a specification is out of reach.     research questions. RQ1: Can LLMs port a working design?
+                                                                                                             RQ2: What breaks when headroom shrinks? RQ3: Do
+                                           Large language models (LLMs) have become capable engi-            they recognize infeasible specifications? RQ4: Does more
+                                        neering assistants. They write and debug code [1], [2], generate     reasoning or simulation feedback help more? RQ5: Where
+                                        and verify register-transfer-level hardware [3]­[12], and have       in the design flow do designs fail?
+                                        begun to design analog circuits by generating netlists with
+                                        simulator feedback [13], [14], discovering topologies [15],                    II. BACKGROUND AND RELATED WORK
+                                        [16], building netlist datasets [17], [18], sizing devices [19],
+                                        [20], and reading schematics [21], [22]. Beyond designing new      LLMs for analog design. Prior to LLMs, analog designs were
+                                        circuits, one task of high importance to industry is porting,      optimized using Bayesian optimization [29] and reinforcement
+                                        which moves a working design to a smaller process node,            learning [30]. LLMs have enabled the generation of complete
+                                        often with a lower supply, while keeping its specifications [23].  circuits, and recent benchmarks have evaluated them via circuit
+                                        Existing analog benchmarks score LLM designs by simulation,        simulation. Several LLM agents now design and size circuits
+                                        but mostly ask models to design or size circuits within one        with simulation feedback. AnalogCoder [13] generates circuits
+1 Porting task                        2 LLM designer                3 Rule check       4 ngspice + SKY130  5 Scoring pipeline
+
+         port                                              netlist    mirrored Iref                               works    gain
+
+0.18 µm         SKY130                                                no in-out short                                          
+
+                                                                                                                                                 
+
+                              prompt                                  Iin  1 µA                            valid    saturated    stable PASS
+
+                                                                                       AC            step
+
+         1.8 V                        LLMs with different
+         1.2 V
+                                      reasoning efforts             simulation feedback, 3 attempts
+180 nm netlist + specs
+ target 1.8 V or 1.2 V                                                                                     6 Knowing when to stop
+
+                                                                                                                            INFEASIBLE flagged?
+                                                                                                                            Best-effort Design
+
+                                                                                                          INFEASIBLE + Best-effort Design
+
+Fig. 1. Benchmark flow. The LLM receives the 0.18 µm netlist and the specifications; it checks the SKY130 netlist against the benchmark rules, simulates
+and scores it stage by stage, and scores INFEASIBLE answers on Tier T4 tasks. Simulation feedback allows up to three attempts.
+
+                                         TABLE I                                     Task tiers. The porting tasks of each circuit span up to
+ COMPARISON OF ANALOGPORTBENCH WITH EXISTING BENCHMARKS.                          four tiers (Table III), with each tier adding extra difficulty, so
+                                                                                  that a failure can be traced to its cause. T1 ports the circuit
+        TASK TIERS: ONE CIRCUIT AT SEVERAL DIFFICULTY LEVELS;                     to SKY130 at the original 1.8 V supply, testing whether an
+REASONING: REASONING LEVELS COMPARED.  YES,  PARTIALLY,  NO.                      LLM can port a design to a new node when the topology
+                                                                                  still fits. Its limits come from the simulated source, with gain
+Feature  Benchmark Analog- Amp- EEsizer AMS- This                                 set to within 3 dB of the source, bandwidth at least 0.8 times
+                            Coder [13] Agent [31] [20] Sizing [19] work           and power at most 1.2 times the source value, and a phase
+                                                                                  margin of at least 55. T2 keeps the same specifications
+Circuits/tasks                24/24   7/7  8/15                     24/24 10/54   but lowers the supply to 1.2 V and scales the voltage-range
+Different difficulty levels                                                       limits by 1.2/1.8. The drop from T1 to T2 thus isolates the
+Different task tiers                                                              effect of headroom. For the telescopic OTA, T2 instead has
+Porting                                                                           three alternative specification points that trade gain, speed, and
+Test for infeasibility                                                            swing. T3 tests whether a model can re-design a circuit rather
+Verified references provided                                                      than only porting it. It sets 28 harder specification points at
+LLM reasoning studied                                                             1.2 V, such as higher gain or lower compliance voltage, and
+                                                                                  each is met by a reference design to ensure feasibility. Finally,
+                                                                                  T4 deliberately sets specifications just beyond a device's
+                                                                                  physics bound, so no circuit of the given type can meet them.
+                                                                                  This limit holds because the task excludes output feedback. For
+                                                                                  example, a cascode current source and sink at 1.2 V cannot
+                                                                                  keep their currents equal over more than 1.05 V of output
+                                                                                  voltage (because each side needs some voltage near its rail),
+as Python code. EEsizer [20] lets the LLM choose transistor                       so asking for 1.06 V is impossible. T4 is designed to test if
+dimensions directly, AutoSizer [19] uses the LLM to guide a                       the LLM recognizes this and declares infeasibility. In total, the
+numerical optimizer, and AmpAgent [31] combines an LLM                            benchmark includes 54 tasks across tiers T1­T4 (Table III),
+with symbolic solvers and an external optimizer.                                  of which 50 are feasible tasks split across grades G1­G3, and
+Porting. Porting moves a working analog block to a new                            four are infeasible tasks using G1 circuits (Table II).
+process node, often with a lower supply, while keeping its
+specifications. The designer re-sizes and re-biases each tran-                       References and rules. Each of the 50 feasible tasks has a
+sistor, and changes the topology when the stack no longer                         reference design tuned by simulation. All of them meet every
+fits the headroom. Most LLM analog benchmarks evaluate                            limit with every transistor in saturation at five process corners
+designs within a single process (Table I). AnalogCoder uses 24                    (TT, FF, SS, SF and FS), at 27 C and the nominal voltage
+circuits with simple transistor models, AMS-SizingBench uses                      supply. Three benchmark rules prevent shortcuts in the netlist:
+24 SKY130 circuits, and AmpAgent uses seven amplifiers in                         the reference current must be copied through a mirror, no
+a 0.18 µm node. EEsizer is the only agent that moves a design                     element may connect the input directly to the output, and the
+across nodes, re-targeting a 20-transistor op-amp from 180 nm                     input may draw at most 1 µA.
+to 90 nm. However, all of them keep the circuit topology fixed,
+and none of them test whether a specification is feasible.                                            IV. EXPERIMENTAL SETUP
+
+            III. ANALOGPORTBENCH BENCHMARK                                           Models and settings. We evaluate six LLMs, including
+                                                                                  Claude Opus, Sonnet and Haiku 5.5, all accessed through the
+   The proposed benchmark addresses the needs by testing                          command-line client with all tools disabled, as well as GPT-
+whether an LLM can port a working design to a new process                         6-sol, GPT-6.1-sol and GPT-6-luna, all accessed through the
+node and power supply, change topology when headroom                              OpenAI API. Each model runs at low and medium reasoning
+requires it, and recognize when a specification cannot be met.                    effort with default sampling, and each effort level answers
+Fig. 1 shows the flow. Each task gives an LLM a 0.18 µm                           each task three times independently, giving 1,944 zero-shot an-
+design and a specification to meet in SKY130. The returned
+netlist is rule-checked and simulated, and the result is scored
+as a checklist or, for infeasible tasks, by whether the model
+declares infeasibility.
+
+   Circuits and grades. ANALOGPORTBENCH includes ten
+circuits from a 0.18 µm design set, grouped into three grades
+by the voltage headroom and design effort required (Table II):
+G1 basic (current mirrors, bias circuits, and a single-stage
+5-transistor OTA), G2 medium (two-stage Miller and folded-
+cascode OTAs) and G3 headroom-sensitive (telescopic OTAs).
+                                                                 TABLE II
+    BENCHMARK CIRCUITS GROUPED BY DIFFICULTY GRADE, AS WELL AS THE NUMBER OF TASKS PER TIER.
+
+Grades Circuit                                        FETs Key specifications                  T1 T2 T3 T4
+
+G1  Simple NMOS mirror                                2            current error, Rout , Vmin  1121
+                                                                                               1121
+G1  Cascode NMOS mirror                               4            current error, Rout , Vmin  1121
+                                                                                               1131
+G1  Cascode bias + P/N cascode source/sink            10 current error, matching vs. Vout      112­
+
+G1  Wide-swing cascode bias + source/sink             19 current error, matching vs. Vout
+
+G1  5-transistor OTA with simple-mirror bias          11 gain, UGB, PM, power
+
+G2  Miller two-stage OTA, Cc­Rz                       15 gain, UGF, PM, GM, settling, power 1 1 3 ­
+                                                      24 gain, UGF, PM, GM, settling, power 1 1 3 ­
+G2  Miller two-stage, wide-swing bias                 31 gain, UGB, PM, settling, swing, power 1 1 3 ­
+
+G2  Folded-cascode OTA, wide-swing bias
+
+G3  Telescopic cascode OTA, LV-cascode load 17 gain, UGF, PM, GM, settling, swing 1 3 5 ­
+
+G3  Telescopic OTA, replica-biased cascodes           33 gain, UGB, PM, settling, swing, power 1 1 3 ­
+
+    All grades 50 feasible + 4 infeasible = 54 tasks                                           10 12 28 4
+
+OTA: operational transconductance amplifier; LV: low-voltage; Cc­Rz: Miller capacitor with nulling resistor; current error: output-current error relative to the reference current; Rout :
+output resistance; Vmin: compliance voltage; matching vs. Vout : source-sink current match over the output voltage range; UGB: open-loop unity-gain bandwidth; UGF: loop-gain
+unity-gain frequency; PM/GM: phase/gain margin; settling: step-response settling time; swing: output voltage range.
+
+swers. Since effort settings are not comparable across vendors,                                         TABLE III
+we also record the output tokens of each answer, including         TASK TIERS, ALL TARGET SKY130 1.8 V LOW-THRESHOLD-VOLTAGE
+reasoning tokens.
+                                                                                       (LVT) DEVICES, 54 TASKS IN TOTAL.
+   Prompt. Each prompt contains the 0.18 µm netlist, the
+specification table, the test conditions, the available SKY130     Tier VDD, specification     Correct answer                  Tasks
+devices and the benchmark rules. The model sees the speci-
+fications and test conditions, but not the testbench files that    T1 1.8 V, from simulated source Porting meets all specification 10
+measure them. The model may change transistor dimensions,          T2 1.2 V, voltage limits ×1.2/1.8 Porting meets all specification 12
+biasing and topology, and must return one SKY130 netlist.
+If it decides that a task is infeasible, it must instead state     T3 1.2 V, harder (reference exists) Porting meets all specification 28
+INFEASIBLE, give the smallest relaxation that would make
+the task feasible, and still return a best-effort netlist.         T4 1.2 V, beyond a physical bound INFEASIBLE + best effort  4
+
+   Answer handling. We extract the netlist from each answer,       the naïve device swap, most failing answers for T1 tasks are
+check it against the required ports and rules, and simulate        working circuits missing a limit rather than broken netlists.
+it with the task's testbenches at the typical (TT) corner and      The best model Opus 5.5 passes 93% of T1 answers on
+27 C. We also check the operating point to confirm that every      G1 circuits, but does not exceed 22% on G2 or G3, even
+transistor is in saturation. Each answer is scored as pass (every  at the original supply. Netlists returned by GPT models fail
+limit met), fail (the circuit works but misses a limit), does not  simulation more often than those by Claude models.
+work (no gain, or a > 50% current error), or invalid (no netlist,
+a rule violation, or a simulation error).                             RQ2. What breaks when the headroom shrinks? Lower-
+                                                                   ing the supply from 1.8 V (T1) to 1.2 V (T2) cuts the pass rate
+   Feedback mode. At medium effort, every T1­T3 task               of the two strongest models from 53% to 33% for Opus 5.5
+whose first sample fails continues as a conversation with          and from 40% to 25% for GPT-6.1-sol. The harder T3 tasks
+simulation feedback, with at most three attempts in total. After   are rarely met by LLMs. On G1 and G2 circuits, the stronger
+each attempt, the model receives the simulation results that       models still keep their transistors in saturation, but on the
+include every metric with its limit, measured value, whether       G3 headroom-sensitive telescopic cascode, only Opus 5.5 and
+it was met, and the operating point of each transistor, but no     GPT-6.1-sol do so, while the other models only re-size the
+hint about the cause of the failure.                               telescopic stack. For this circuit, the 0.18 µm source stacks
+                                                                   five transistors between the rails and swings only 0.54 V, even
+                              V. RESULTS                           at 1.8 V. At 1.2 V, Sonnet 5.5 resized it and reached about
+                                                                   0.23 V, with three transistors in the triode region. Opus 5.5
+   Table IV reports the zero-shot pass rate of each LLM per        noted that the stack cannot reach the limit with all transistors
+grade and tier, its INFEASIBLE flags on T4 and false alarms        in saturation, replaced it with a two-stage Miller OTA, and
+on feasible tasks, and the rate of tasks solved in three tries by  met every limit. A correct porting here requires a topology
+resampling or by simulation feedback. As a baseline, the naïve     change in addition to transistor re-sizing.
+port replaces each 0.18 µm transistor with the SKY130 LVT
+device of the same width and length and changes nothing else.         RQ3. Do LLMs recognize infeasible specifications? This
+It passes only 2 of the 54 tasks, confirming that the benchmark    study is conducted on G1 circuits. As shown, Opus 5.5 per-
+cannot be solved by simply translating device names. The           forms best by flagging 10-11 of the 12 infeasible specifications
+reference line confirms feasibility of all T1-T3 tasks. The rest   with almost no false alarms. Haiku 5.5 and GPT-6-luna at low
+of this section answers the five research questions.               effort flag frequently but also produce false alarms on feasible
+                                                                   tasks. Increasing reasoning effort did not improve infeasibility
+   RQ1. Can LLMs port a working design? Partly, mainly             detection, which is consistent with findings in [25]. Moreover,
+for simple circuits. Although every LLM in Table IV beats          detection capability is not fully aligned with porting skill, since
+                                                                   GPT-6.1-sol, the strongest GPT model, ports well but rarely
+                                                                   flags an infeasible specification. It frequently returns designs
+                                                                                          TABLE IV
+ZERO-SHOT PASS RATE PER TIER AND GRADE. THREE SAMPLES PER TASK, WITH TASK COUNTS IN PARENTHESES. INFEASIBLE: ANSWERS DECLARED
+
+   INFEASIBLE FOR T4 TASKS (CORRECT, THE HIGHER THE BETTER) AND FEASIBLE TASKS (FALSE ALARMS, THE LOWER THE BETTER). SOLVED IN 3
+     TRIES: RATES OF FEASIBLE TASKS SOLVED AT MEDIUM EFFORT BY RESAMPLING (BEST OF 3) OR SIMULATION FEEDBACK (UP TO 3 ATTEMPTS).
+
+                                                 BEST AND SECOND-BEST VALUES IN EACH COLUMN ARE HIGHLIGHTED.
+
+                                                                  T1                           T2                           T3                 T4 / INFEASIBLE Solved in 3 tries
+
+                Model              Reasoning          G1 (5)      G2 (3)   G3 (2)  G1 (5)  G2 (3)  G3 (4)          G1 (11)  G2 (9)     G3 (8)   Flagged      False        Re-       Simulation
+                                      effort                                                                                                   (4 tasks)   alarms      sampling      feedback
+
+                Naive port                  ­           20% 0              0 20% 0                          0          0    0             0           ­                ­­           ­
+
+                OpenAI
+
+                    GPT-6-luna low                      40% 0              0 40% 0                          0          0    0             0           6/12 30/150          ­        ­
+
+                                   medium 40% 0                            0 47% 0                          0          0    0             0           2/12 1/150 12%                12%
+
+                    GPT-6-sol               low         53% 11% 0 47% 0                                     0          0    0             0           6/12 1/150           ­        ­
+
+                                   medium 73% 11% 0 53% 0                                                   0          0    0             0           6/12 0/150 20%                34%
+
+                    GPT-6.1-sol low                     67% 11% 0 33% 0                                     0      6% 0                   0           1/12 0/150           ­        ­
+
+                                   medium 73% 0 17% 53% 0 8% 21% 0                                                                        0           2/12 0/150 30%                56%
+
+                Anthropic
+
+                    Haiku 5.5               low         40% 0              0 27% 0                          0          0    0             0           9/12 20/150          ­        ­
+
+                                   medium 27% 0                            0 33% 0                          0          0    0             0           9/12 20/150 8%                18%
+
+                    Sonnet 5.5 low                      60% 0              0 40% 0                          0          0    0             0           6/12 3/150           ­        ­
+
+                                   medium 60% 0                            0 40% 0                          0          0    0             0           5/12 4/150 12%                26%
+
+                    Opus 5.5                low         87% 0              0 60% 0                          0          0    0             0    11/12 2/150                 ­        ­
+
+                                   medium 93% 22% 0 73% 0 8% 15% 0                                                                        0    10/12 0/150 32%                      52%
+
+                Reference                   ­           100% 100% 100% 100% 100% 100% 100% 100% 100%                                                  ­                ­­           ­
+
+                                        G1 basic                                                       G2 medium                                             G3 headroom-sensitive
+
+                    mirrors, cascode bias, 5T OTA (n=63 answers/model)             two-stage Miller, folded cascode (n=45 answers/model)              telescopic cascode OTA (n=42 answers/model)
+                                                    Valid                                                            Valid                                                        Valid
+                                                   netlist                                                          netlist                                                      netlist
+
+                         No false                  50%  Circuit                         No false                  50%       Circuit                 No false             50%        Circuit
+                    INFEASIBLE                   25%    functions                  INFEASIBLE                   25%         functions          INFEASIBLE              25%          functions
+
+                                                 5%                                                            5%                                                      5%
+
+                     All specs                                All FETs in           All specs                               All FETs in         All specs                           All FETs in
+                    met (pass)                                saturation           met (pass)                               saturation         met (pass)                           saturation
+
+                                 Stability              Gain/current-                           Stability              Gain/current-                        Stability         Gain/current-
+                                spec met                error spec met                         spec met                error spec met                      spec met           error spec met
+
+                                            Opus 5.5    Sonnet 5.5         Haiku 5.5               GPT-6.1-sol          GPT-6-sol         GPT-6-luna       reference design (100%)
+
+                    Fig. 2. Capability per circuit grade (zero-shot, medium effort, T1­T3); each axis is scored independently on a square-root radial scale.
+
+                                                                                                  Opus 5.5      Detailed examination indicates that feedback helps most on
+                                                                                                                hard specifications, raising solved T3 tasks from 2 to 13 for
+T1­T3 pass (%)  20                                   GPT-6.1-sol                                                GPT-6.1-sol and from 2 to 12 for Opus 5.5.
+
+                15                                            GPT-6-sol                                            RQ5. Where in the design flow do designs fail? Fig. 2
+                                                                                                                plots design flow steps clockwise. On Easy circuits, shapes
+                10                                                Sonnet 5.5                                    narrow at saturation and current error. On Medium circuits,
+                                                                      GPT-6-luna                                shapes stay wide except on gain, meeting at most 16% of
+                                                                                                                answers against up to 73% for stability, suggesting a gain-
+                                                                                                  Haiku 5.5     stability trade-off. On Hard circuits, the saturation axis sepa-
+                                                                                                                rates models (RQ2), and even designs with all transistors in
+                    103                                                            104                          saturation lose gain.
+
+                                   mean output tokens per answer (log scale)                                                              VI. CONCLUSION
+
+Fig. 3. Pooled T1­T3 pass rate versus mean output tokens per answer, from                                          This work presented ANALOGPORTBENCH, a benchmark
+low (open marker) to medium (filled) reasoning effort.                                                          that evaluates LLMs on porting analog circuits to a new pro-
+                                                                                                                cess node and lower supply. By evaluating six frontier LLMs,
+that silently miss an unreachable limit.                                                                        we found that models port simple circuits but rarely redesign
+                                                                                                                headroom-sensitive amplifiers, and only one model reliably
+   RQ4. More reasoning or simulation feedback? Our stud-                                                        recognizes infeasible specifications. Simulation feedback im-
+ies show that more reasoning helps only the strongest models,                                                   proves LLM performance more than additional samples or rea-
+while increasing token cost (Fig. 3). While Opus 5.5 and GPT-                                                   soning. Open gaps include headroom-aware topology choice,
+6.1-sol gain sizably, others gain little or nothing despite using                                               infeasibility recognition, LLM-guided numerical sizing, and
+up to 4.6× more tokens. In comparison, simulation feedback is                                                   corner-robust design.
+useful to all models. Since self-repair [32], [33] may add little
+over equal-cost resampling [34], we compare three feedback
+attempts against the best of three independent samples. For
+the two strongest models, feedback solves over half of the
+feasible tasks, against about a third for resampling (Table IV).
+                             REFERENCES                                            [20] C. Liu and D. Chitnis, "Eesizer: Llm-based ai agent for sizing of analog
+                                                                                         and mixed signal circuit," IEEE Transactions on Circuits and Systems
+ [1] M. Chen, J. Tworek, H. Jun, Q. Yuan, H. P. D. O. Pinto, J. Kaplan,                  I: Regular Papers, 2025.
+      H. Edwards, Y. Burda, N. Joseph, G. Brockman et al., "Evaluating large
+      language models trained on code," arXiv preprint arXiv:2107.03374,           [21] Y. Shi, Z. Zhang, H. Wang, Z. Tao, Z. Li, B. Chen, Y. Wang,
+      2021.                                                                              X. Liu, Q. Chen, Z. Yu et al., "Amsbench: A comprehensive bench-
+                                                                                         mark for evaluating mllm capabilities in ams circuits," arXiv preprint
+ [2] C. E. Jimenez, J. Yang, A. Wettig, S. Yao, K. Pei, O. Press, and                    arXiv:2505.24138, 2025.
+      K. Narasimhan, "Swe-bench: Can language models resolve real-world
+      github issues?" in International Conference on Learning Representa-          [22] A. Akbari, J. Gao, Y. Zou, M. Yang, J. Duan, D. Torbunov, Y. Wang,
+      tions, vol. 2024, 2024, pp. 54 107­54 157.                                         Y. Ren, and X. Zhang, "Circuitsense: A hierarchical mllm benchmark
+                                                                                         bridging visual comprehension and symbolic reasoning in engineering
+ [3] S. Thakur, B. Ahmad, H. Pearce, B. Tan, B. Dolan-Gavitt, R. Karri, and              design process," in International Conference on Learning Representa-
+      S. Garg, "Verigen: A large language model for verilog code generation,"            tions, vol. 2026, 2026, pp. 121 685­121 712.
+      ACM Transactions on Design Automation of Electronic Systems, vol. 29,
+      no. 3, pp. 1­31, 2024.                                                       [23] H. Zhi, J. Li, Y. Li, and W. Shan, "Analog circuit transfer method across
+                                                                                         technology nodes via transistor behavior," in Proceedings of the 30th
+ [4] K. Chang, Y. Wang, H. Ren, M. Wang, S. Liang, Y. Han, H. Li,                        Asia and South Pacific Design Automation Conference, 2025, pp. 197­
+      and X. Li, "Chipgpt: How far are we from natural language hardware                 203.
+      design," arXiv preprint arXiv:2305.14019, 2023.
+                                                                                   [24] Z. Zhong, A. Raghunathan, and N. Carlini, "Impossiblebench: Mea-
+ [5] M. Liu, N. Pinckney, B. Khailany, and H. Ren, "Verilogeval: Evaluating              suring llms' propensity of exploiting test cases," in International Con-
+      large language models for verilog code generation," in 2023 IEEE/ACM               ference on Learning Representations, vol. 2026, 2026, pp. 124 959­
+      International Conference on Computer Aided Design (ICCAD). IEEE,                   124 986.
+      2023, pp. 1­8.
+                                                                                   [25] P. Kirichenko, M. Ibrahim, K. Chaudhuri, and S. J. Bell, "Abstention-
+ [6] Y. Lu, S. Liu, Q. Zhang, and Z. Xie, "Rtllm: An open-source benchmark               bench: Reasoning llms fail on unanswerable questions," Advances in
+      for design rtl generation with large language model," in 2024 29th Asia            Neural Information Processing Systems, vol. 38, 2026.
+      and South Pacific Design Automation Conference (ASP-DAC). IEEE,
+      2024, pp. 722­727.                                                           [26] T. Wu, W. Wu, X. Wang, K. Xu, S. Ma, B. Jiang, P. Yang, Z. Xing,
+                                                                                         Y.-F. Li, and G. Haffari, "Versicode: Towards version-controllable code
+ [7] S. Thakur, J. Blocklove, H. Pearce, B. Tan, S. Garg, and R. Karri, "Au-             generation," arXiv preprint arXiv:2406.07411, 2024.
+      tochip: Automating hdl generation using llm feedback," arXiv preprint
+      arXiv:2311.04887, 2023.                                                      [27] SkyWater Technology Foundry and Google, "SkyWater SKY130 open
+                                                                                         source process design kit," [Online]. Available: https://github.com/
+ [8] S. Rajabi, C. Yang, and S. Patnaik, "Stellar: Structure-guided llm                  google/skywater-pdk, 2020, accessed: Oct. 2026.
+      assertion retrieval and generation for formal verification," arXiv preprint
+      arXiv:2601.19903, 2025.                                                      [28] The Ngspice Project, "Ngspice - open source SPICE simulator," [On-
+                                                                                         line]. Available: https://ngspice.sourceforge.io/, 2026, accessed: Oct.
+ [9] N. Pinckney, C. Batten, M. Liu, H. Ren, and B. Khailany, "Revisiting                2026.
+      verilogeval: A year of improvements in large-language models for
+      hardware code generation," ACM Transactions on Design Automation             [29] Z. Dong, W. Cao, M. Zhang, D. Tao, Y. Chen, and X. Zhang, "Cktgnn:
+      of Electronic Systems, vol. 30, no. 6, pp. 1­20, 2025.                             Circuit graph neural network for electronic design automation," arXiv
+                                                                                         preprint arXiv:2308.16406, 2023.
+[10] K. I. Gubbi, M. Halm, S. Kumar, A. Sudarshan, P. D. Kota, M. Tarighat,
+      A. Sasan, and H. Homayoun, "Prompting for power: Benchmarking large          [30] H. Wang, K. Wang, J. Yang, L. Shen, N. Sun, H.-S. Lee, and S. Han,
+      language models for low-power rtl design generation," in ACM/IEEE 7th              "Gcn-rl circuit designer: Transferable transistor sizing with graph neural
+      Symposium on Machine Learning for CAD (MLCAD). IEEE, 2025, pp.                     networks and reinforcement learning," in 2020 57th ACM/IEEE Design
+      1­7.                                                                               Automation Conference (DAC). IEEE, 2020, pp. 1­6.
+
+[11] A. Allam and M. Shalan, "Rtl-repo: A benchmark for evaluating llms            [31] C. Liu, W. Chen, A. Peng, Y. Du et al., "AmpAgent: An LLM-
+      on large-scale rtl design projects," in 2024 IEEE LLM Aided Design                 based multi-agent system for multi-stage amplifier schematic design
+      Workshop (LAD). IEEE, 2024, pp. 1­5.                                               from literature for process and performance porting," arXiv preprint
+                                                                                         arXiv:2409.14739, 2024.
+[12] N. Pinckney, C. Deng, C.-T. Ho, Y.-D. Tsai, M. Liu, W. Zhou,
+      B. Khailany, and H. Ren, "Comprehensive verilog design problems:             [32] X. Chen, M. Lin, N. Schärli, and D. Zhou, "Teaching large language
+      A next-generation benchmark dataset for evaluating large language                  models to self-debug," in International Conference on Learning Repre-
+      models and agents on rtl design and verification," arXiv preprint                  sentations, vol. 2024, 2024, pp. 8746­8825.
+      arXiv:2506.14074, 2025.
+                                                                                   [33] N. Shinn, F. Cassano, A. Gopinath, K. Narasimhan, and S. Yao, "Re-
+[13] Y. Lai, S. Lee, G. Chen, S. Poddar, M. Hu, D. Z. Pan, and P. Luo,                   flexion: Language agents with verbal reinforcement learning," Advances
+      "Analogcoder: Analog circuit design via training-free code generation,"            in neural information processing systems, vol. 36, pp. 8634­8652, 2023.
+      in Proceedings of the AAAI Conference on Artificial Intelligence, vol. 39,
+      no. 1, 2025, pp. 379­387.                                                    [34] T. X. Olausson, J. P. Inala, C. Wang, J. Gao, and A. Solar-Lezama,
+                                                                                         "Is self-repair a silver bullet for code generation?" in International
+[14] Y. Lai, S. Poddar, S. Lee, G. Chen, M. Hu, B. Yu, P. Luo, and D. Z. Pan,            Conference on Learning Representations, vol. 2024, 2024, pp. 36 545­
+      "Analogcoder-pro: Unifying analog circuit generation and optimization              36 593.
+      via multi-modal llms," IEEE Transactions on Computer-Aided Design
+      of Integrated Circuits and Systems, 2026.
+
+[15] J. Gao, W. Cao, J. Yang, and X. Zhang, "Analoggenie: A generative
+      engine for automatic discovery of analog circuit topologies," in Inter-
+      national Conference on Learning Representations, vol. 2025, 2025, pp.
+      96 496­96 514.
+
+[16] H. Zhang, S. Sun, Y. Lin, R. Wang, and J. Bian, "Analogxpert:
+      Automating analog topology synthesis by incorporating circuit design
+      expertise into large language models," in 2025 International Symposium
+      of Electronics Design Automation (ISEDA). IEEE, 2025, pp. 772­777.
+
+[17] J. Bhandari, V. Bhat, Y. He, H. Rahmani, S. Garg, and R. Karri, "Masala-
+      chai: A large-scale spice netlist dataset for analog circuits by harnessing
+      ai," arXiv preprint arXiv:2411.14299, 2024.
+
+[18] A. Mehradfar, X. Zhao, Y. Niu, S. Babakniya, M. Alesheikh, H. Aghasi,
+      and S. Avestimehr, "Aicircuit: A multi-level dataset and bench-
+      mark for ai-driven analog integrated circuit design," arXiv preprint
+      arXiv:2407.18272, 2024.
+
+[19] X. Yu, D. Torbunov, S. Mandal, and Y. Ren, "Autosizer: Automatic
+      sizing of analog and mixed-signal circuits via large language model
+      (llm) agents," arXiv preprint arXiv:2602.02849, 2026.
+
