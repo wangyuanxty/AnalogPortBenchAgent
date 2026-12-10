@@ -1,7 +1,9 @@
 __pycache__/
 *.pyc
+.pytest_cache/
 AnalogPortBench/
 pdk/
 workspace/
 experiments/
 results/
+test/
