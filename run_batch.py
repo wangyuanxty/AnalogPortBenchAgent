@@ -214,6 +214,12 @@ def write_batch_reports(batch_dir: Path, results: list[dict], wall_elapsed: floa
         sum(r["cost_usd"] for r in results if isinstance(r.get("cost_usd"), (int, float))),
         6,
     )
+    total_input_tokens = sum(
+        r["input_tokens"] for r in results if isinstance(r.get("input_tokens"), (int, float))
+    )
+    total_output_tokens = sum(
+        r["output_tokens"] for r in results if isinstance(r.get("output_tokens"), (int, float))
+    )
 
     summary_payload = {
         "batch_dir": str(batch_dir),
@@ -236,6 +242,8 @@ def write_batch_reports(batch_dir: Path, results: list[dict], wall_elapsed: floa
             "timeouts": timeouts,
             "errors": errors,
             "total_cost_usd": total_cost,
+            "total_input_tokens": total_input_tokens,
+            "total_output_tokens": total_output_tokens,
         },
         "results": results,
     }
@@ -249,6 +257,10 @@ def write_batch_reports(batch_dir: Path, results: list[dict], wall_elapsed: floa
         "reply_exists",
         "reply_bytes",
         "num_turns",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
         "cost_usd",
         "elapsed_seconds",
         "exit_code",
@@ -269,7 +281,11 @@ def write_batch_reports(batch_dir: Path, results: list[dict], wall_elapsed: floa
         f"total={total} completed={completed} with_reply={with_reply} "
         f"timeouts={timeouts} errors={errors}"
     )
-    print(f"total_cost_usd=${total_cost:.4f} wall_elapsed={round(wall_elapsed, 2)}s")
+    print(
+        f"total_cost_usd=${total_cost:.4f} "
+        f"input_tokens={total_input_tokens} output_tokens={total_output_tokens} "
+        f"wall_elapsed={round(wall_elapsed, 2)}s"
+    )
     print(f"reports: {json_path} | {csv_path}")
 
 
@@ -348,7 +364,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dry-run", action="store_true", help="List matched tasks without running them.")
 
     # Passed through to run_claude_agent_sdk.py
-    parser.add_argument("--model", default="deepseek-flash[1M]")
+    parser.add_argument("--model", default="deepseek-flash[1m]")
     parser.add_argument("--effort", default="medium", choices=["low", "medium", "high", "xhigh", "max"])
     parser.add_argument("--max-turns", type=int, default=200)
     parser.add_argument("--max-seconds", type=int, default=3600)

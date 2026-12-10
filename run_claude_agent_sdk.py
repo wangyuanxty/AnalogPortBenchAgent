@@ -14,6 +14,8 @@ from claude_agent_sdk import (
     ClaudeAgentOptions,
     HookMatcher,
     ResultMessage,
+    StreamEvent,
+    SystemMessage,
     TextBlock,
     ToolUseBlock,
     query,
@@ -248,10 +250,40 @@ def _log_line(log, tag: str, content: str) -> None:
     log.flush()
 
 
+IGNORED_SYSTEM_SUBTYPES = {"thinking_tokens", "status"}
+
+
 async def run_agent(prompt: str, options: ClaudeAgentOptions, log, state: dict) -> None:
     async for message in query(prompt=prompt, options=options):
+        if isinstance(message, StreamEvent):
+            continue
+        if isinstance(message, SystemMessage) and message.subtype in IGNORED_SYSTEM_SUBTYPES:
+            continue
         _log_line(log, type(message).__name__, repr(message))
-        if isinstance(message, AssistantMessage):
+        if isinstance(message, SystemMessage) and message.subtype == "init":
+            data = message.data or {}
+            init_env = {
+                "claude_code_version": data.get("claude_code_version"),
+                "model": data.get("model"),
+                "permissionMode": data.get("permissionMode"),
+                "cwd": data.get("cwd"),
+                "tools": data.get("tools", []),
+                "plugins": data.get("plugins", []),
+                "skills": data.get("skills", []),
+                "slash_commands": data.get("slash_commands", []),
+                "mcp_servers": data.get("mcp_servers", []),
+                "agents": data.get("agents", []),
+            }
+            state["init_env"] = init_env
+            _log_line(log, "InitEnv", json.dumps(init_env, ensure_ascii=False))
+            print(
+                f"[Init] tools={init_env['tools']} "
+                f"plugins={init_env['plugins']} "
+                f"skills={init_env['skills']} "
+                f"mcp_servers={init_env['mcp_servers']} "
+                f"slash_commands={init_env['slash_commands']}"
+            )
+        elif isinstance(message, AssistantMessage):
             texts = []
             for block in message.content:
                 if isinstance(block, TextBlock):
@@ -262,12 +294,35 @@ async def run_agent(prompt: str, options: ClaudeAgentOptions, log, state: dict) 
             if texts:
                 state["last_assistant_text"] = "\n".join(texts)
         elif isinstance(message, ResultMessage):
+            usage = getattr(message, "usage", None) or {}
             state["subtype"] = message.subtype
             state["cost_usd"] = message.total_cost_usd
             state["num_turns"] = message.num_turns
+            state["duration_ms"] = getattr(message, "duration_ms", None)
+            state["usage"] = usage
+            state["input_tokens"] = usage.get("input_tokens") if isinstance(usage, dict) else None
+            state["output_tokens"] = usage.get("output_tokens") if isinstance(usage, dict) else None
+            state["cache_read_input_tokens"] = (
+                usage.get("cache_read_input_tokens") if isinstance(usage, dict) else None
+            )
+            state["cache_creation_input_tokens"] = (
+                usage.get("cache_creation_input_tokens") if isinstance(usage, dict) else None
+            )
+            token_summary = {
+                "input_tokens": state["input_tokens"],
+                "output_tokens": state["output_tokens"],
+                "cache_read_input_tokens": state["cache_read_input_tokens"],
+                "cache_creation_input_tokens": state["cache_creation_input_tokens"],
+                "cost_usd": state["cost_usd"],
+                "num_turns": state["num_turns"],
+                "duration_ms": state["duration_ms"],
+            }
+            _log_line(log, "TokenUsage", json.dumps(token_summary, ensure_ascii=False))
             print(
                 f"[Result] subtype={message.subtype} "
-                f"cost_usd={message.total_cost_usd} turns={message.num_turns}"
+                f"cost_usd={message.total_cost_usd} turns={message.num_turns} "
+                f"input_tokens={state['input_tokens']} output_tokens={state['output_tokens']} "
+                f"cache_read={state['cache_read_input_tokens']} cache_create={state['cache_creation_input_tokens']}"
             )
 
 
@@ -316,6 +371,13 @@ async def main(
         "subtype": None,
         "cost_usd": None,
         "num_turns": None,
+        "duration_ms": None,
+        "input_tokens": None,
+        "output_tokens": None,
+        "cache_read_input_tokens": None,
+        "cache_creation_input_tokens": None,
+        "usage": None,
+        "init_env": None,
         "last_assistant_text": None,
         "error": None,
     }
@@ -363,12 +425,19 @@ async def main(
         "subtype": state["subtype"],
         "cost_usd": state["cost_usd"],
         "num_turns": state["num_turns"],
+        "duration_ms": state["duration_ms"],
+        "input_tokens": state["input_tokens"],
+        "output_tokens": state["output_tokens"],
+        "cache_read_input_tokens": state["cache_read_input_tokens"],
+        "cache_creation_input_tokens": state["cache_creation_input_tokens"],
+        "usage": state["usage"],
         "started_at": started_at,
         "finished_at": datetime.now().isoformat(timespec="seconds"),
         "elapsed_seconds": elapsed,
         "reply_exists": reply_exists,
         "reply_bytes": reply_path.stat().st_size if reply_path.exists() else 0,
         "fallback_reply": str(fallback_path) if fallback_path.exists() else None,
+        "init_env": state["init_env"],
         "error": state["error"],
     }
     summary_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -390,7 +459,7 @@ async def main(
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run an AnalogPortBench task with Claude Agent SDK.")
     parser.add_argument("task", help="Task prompt name (with or without .txt)")
-    parser.add_argument("--model", default="deepseek-flash[1M]")
+    parser.add_argument("--model", default="deepseek-flash[1m]")
     parser.add_argument("--effort", default="medium", choices=["low", "medium", "high", "xhigh", "max"])
     parser.add_argument("--max-turns", type=int, default=200)
     parser.add_argument("--max-seconds", type=int, default=WALL_CLOCK_SECONDS)
