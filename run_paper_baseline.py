@@ -202,6 +202,7 @@ async def call_llm(
     messages: list[dict],
     max_tokens: int,
     temperature: float | None,
+    effort: str | None,
     use_stream: bool = True,
 ) -> tuple[str, dict, dict]:
     kwargs: dict = {
@@ -212,6 +213,8 @@ async def call_llm(
     }
     if temperature is not None:
         kwargs["temperature"] = temperature
+    if effort is not None:
+        kwargs["output_config"] = {"effort": effort}
 
     t0 = time.monotonic()
     if use_stream:
@@ -333,6 +336,7 @@ async def run_one_task(
                             messages,
                             args.max_tokens,
                             args.temperature,
+                            args.effort,
                             use_stream=args.stream,
                         )
                         total_input_tokens += usage["input_tokens"] or 0
@@ -376,6 +380,7 @@ async def run_one_task(
                             messages,
                             args.max_tokens,
                             args.temperature,
+                            args.effort,
                             use_stream=args.stream,
                         )
                         total_input_tokens += usage["input_tokens"] or 0
@@ -546,6 +551,7 @@ def write_summary_reports(run_dir: Path, results: list[dict], wall_elapsed: floa
             "max_invalid_retries": args.max_invalid_retries,
             "max_tokens": args.max_tokens,
             "temperature": args.temperature,
+            "effort": args.effort,
             "stream": args.stream,
             "concurrency": args.concurrency,
         },
@@ -702,6 +708,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--base-url", default=os.environ.get("ANTHROPIC_BASE_URL", "https://api.deepseek.com/anthropic"))
     parser.add_argument("--api-key", default=os.environ.get("ANTHROPIC_API_KEY", ""))
     parser.add_argument("--model", default="deepseek-flash[1M]")
+    parser.add_argument("--effort", default="medium", choices=["low", "medium", "high", "xhigh", "max"])
     parser.add_argument("--max-tokens", type=int, default=131072)
     parser.add_argument("--temperature", type=float, default=None)
     parser.add_argument(
