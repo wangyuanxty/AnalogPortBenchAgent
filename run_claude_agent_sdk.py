@@ -211,6 +211,91 @@ Verification:
 """
 
 
+RESUME_PROMPT_TEMPLATE = (
+    "Continue working on the analog circuit porting task in {workdir} from the existing "
+    "workspace files and simulation results. Do not repeat completed simulations; finish "
+    "verifying all specifications and write your final complete reply to {workdir}\\reply.txt."
+)
+SESSION_ID_RE = re.compile(r"['\"]session_id['\"]\s*:\s*['\"]([0-9a-fA-F-]{8,})['\"]")
+
+
+def save_session_state(workdir: Path, session_id: str, extra: dict | None = None) -> None:
+    payload = {"session_id": session_id, "updated_at": time.time(), **(extra or {})}
+    (workdir / "session_state.json").write_text(
+        json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+
+
+def load_session_id(workdir: Path) -> str | None:
+    state_path = workdir / "session_state.json"
+    if state_path.exists():
+        try:
+            data = json.loads(state_path.read_text(encoding="utf-8"))
+            sid = data.get("session_id")
+            if isinstance(sid, str) and sid.strip():
+                return sid.strip()
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    summary_path = workdir / "summary.json"
+    if summary_path.exists():
+        try:
+            data = json.loads(summary_path.read_text(encoding="utf-8"))
+            sid = data.get("session_id") or (data.get("init_env") or {}).get("session_id")
+            if isinstance(sid, str) and sid.strip():
+                return sid.strip()
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    log_path = workdir / "run.log"
+    if log_path.exists():
+        try:
+            with log_path.open("r", encoding="utf-8", errors="replace") as fp:
+                for _ in range(50):
+                    line = fp.readline()
+                    if not line:
+                        break
+                    m = SESSION_ID_RE.search(line)
+                    if m:
+                        return m.group(1)
+        except OSError:
+            pass
+    return None
+
+
+def load_task_from_dir(workdir: Path) -> str | None:
+    for fname in ("session_state.json", "summary.json"):
+        path = workdir / fname
+        if not path.exists():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            task_name = data.get("task")
+            if isinstance(task_name, str) and task_name.strip():
+                return task_name.strip()
+        except (json.JSONDecodeError, OSError):
+            pass
+    return None
+
+
+def find_workdir_by_session_id(session_id: str, search_root: Path) -> Path | None:
+    if not search_root.exists():
+        return None
+    seen: set[Path] = set()
+    candidates: list[Path] = []
+    for pattern in ("session_state.json", "summary.json", "run.log"):
+        candidates.extend(search_root.rglob(pattern))
+    candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    for marker in candidates:
+        parent = marker.parent
+        if parent in seen:
+            continue
+        seen.add(parent)
+        if load_session_id(parent) == session_id:
+            return parent
+    return None
+
+
 def make_options(
     model: str,
     task: str,
@@ -218,6 +303,8 @@ def make_options(
     effort: str,
     max_turns: int,
     max_command_ms: int,
+    resume: str | None = None,
+    fork_session: bool = False,
 ) -> ClaudeAgentOptions:
     env = {
         "ANTHROPIC_BASE_URL": BASE_URL,
@@ -225,6 +312,8 @@ def make_options(
         "PDK_ROOT": str(PDK),
         "NGSPICE": NGSPICE,
         "API_TIMEOUT_MS": "180000",
+        "CLAUDE_CODE_EFFORT_LEVEL": effort,
+        "CLAUDE_EFFORT": effort,
     }
     return ClaudeAgentOptions(
         system_prompt=make_system_prompt(task, workdir, max_command_ms),
@@ -243,6 +332,8 @@ def make_options(
         hooks=make_hooks(workdir, PDK, max_command_ms),
         cwd=str(workdir),
         env=env,
+        resume=resume,
+        fork_session=fork_session,
     )
 
 
@@ -255,36 +346,51 @@ def _log_line(log, tag: str, content: str) -> None:
 IGNORED_SYSTEM_SUBTYPES = {"thinking_tokens", "status"}
 
 
-async def run_agent(prompt: str, options: ClaudeAgentOptions, log, state: dict) -> None:
+async def run_agent(
+    prompt: str,
+    options: ClaudeAgentOptions,
+    log,
+    state: dict,
+    workdir: Path | None = None,
+    meta: dict | None = None,
+) -> None:
     async for message in query(prompt=prompt, options=options):
         if isinstance(message, StreamEvent):
             continue
         if isinstance(message, SystemMessage) and message.subtype in IGNORED_SYSTEM_SUBTYPES:
             continue
         _log_line(log, type(message).__name__, repr(message))
-        if isinstance(message, SystemMessage) and message.subtype == "init":
-            data = message.data or {}
-            init_env = {
-                "claude_code_version": data.get("claude_code_version"),
-                "model": data.get("model"),
-                "permissionMode": data.get("permissionMode"),
-                "cwd": data.get("cwd"),
-                "tools": data.get("tools", []),
-                "plugins": data.get("plugins", []),
-                "skills": data.get("skills", []),
-                "slash_commands": data.get("slash_commands", []),
-                "mcp_servers": data.get("mcp_servers", []),
-                "agents": data.get("agents", []),
-            }
-            state["init_env"] = init_env
-            _log_line(log, "InitEnv", json.dumps(init_env, ensure_ascii=False))
-            print(
-                f"[Init] tools={init_env['tools']} "
-                f"plugins={init_env['plugins']} "
-                f"skills={init_env['skills']} "
-                f"mcp_servers={init_env['mcp_servers']} "
-                f"slash_commands={init_env['slash_commands']}"
-            )
+        if isinstance(message, SystemMessage):
+            data = message.data if isinstance(message.data, dict) else {}
+            sid = data.get("session_id")
+            if sid:
+                state["session_id"] = str(sid)
+                if workdir is not None:
+                    save_session_state(workdir, str(sid), meta)
+            if message.subtype == "init":
+                init_env = {
+                    "session_id": sid,
+                    "claude_code_version": data.get("claude_code_version"),
+                    "model": data.get("model"),
+                    "permissionMode": data.get("permissionMode"),
+                    "cwd": data.get("cwd"),
+                    "tools": data.get("tools", []),
+                    "plugins": data.get("plugins", []),
+                    "skills": data.get("skills", []),
+                    "slash_commands": data.get("slash_commands", []),
+                    "mcp_servers": data.get("mcp_servers", []),
+                    "agents": data.get("agents", []),
+                }
+                state["init_env"] = init_env
+                _log_line(log, "InitEnv", json.dumps(init_env, ensure_ascii=False))
+                print(
+                    f"[Init] session_id={sid} "
+                    f"tools={init_env['tools']} "
+                    f"plugins={init_env['plugins']} "
+                    f"skills={init_env['skills']} "
+                    f"mcp_servers={init_env['mcp_servers']} "
+                    f"slash_commands={init_env['slash_commands']}"
+                )
         elif isinstance(message, AssistantMessage):
             texts = []
             for block in message.content:
@@ -297,6 +403,19 @@ async def run_agent(prompt: str, options: ClaudeAgentOptions, log, state: dict) 
                 state["last_assistant_text"] = "\n".join(texts)
         elif isinstance(message, ResultMessage):
             usage = getattr(message, "usage", None) or {}
+            res_sid = getattr(message, "session_id", None)
+            if res_sid:
+                state["session_id"] = str(res_sid)
+                if workdir is not None:
+                    save_session_state(
+                        workdir,
+                        str(res_sid),
+                        {
+                            **(meta or {}),
+                            "subtype": message.subtype,
+                            "is_error": getattr(message, "is_error", None),
+                        },
+                    )
             state["subtype"] = message.subtype
             state["cost_usd"] = message.total_cost_usd
             state["num_turns"] = message.num_turns
@@ -349,26 +468,89 @@ def validate_environment(task: str) -> tuple[str, Path]:
 
 
 async def main(
-    task: str,
+    task: str | None,
     model: str,
     max_seconds: int,
     effort: str,
     max_turns: int,
     max_command_ms: int,
+    resume_session: str | None = None,
+    auto_resume: bool = False,
+    workdir_override: str | None = None,
+    resume_prompt: str | None = None,
+    fork_session: bool = False,
 ) -> int:
-    task_name, prompt_path = validate_environment(task)
-    workdir = WORKSPACE / f"{task_name}_{datetime.now():%Y%m%d_%H%M%S}"
+    if auto_resume and not workdir_override:
+        raise ValueError("--auto-resume requires --workdir <existing_run_dir>.")
+
+    workdir: Path | None = Path(workdir_override).resolve() if workdir_override else None
+    resume_sid: str | None = resume_session.strip() if resume_session and resume_session.strip() else None
+
+    if not resume_sid and auto_resume and workdir is not None:
+        if not workdir.is_dir():
+            raise FileNotFoundError(f"Workdir not found: {workdir}")
+        resume_sid = load_session_id(workdir)
+        if not resume_sid:
+            raise RuntimeError(
+                f"Could not find session_id in {workdir} (session_state.json, summary.json, or run.log)."
+            )
+
+    if resume_sid and workdir is None:
+        workdir = find_workdir_by_session_id(resume_sid, WORKSPACE)
+        if workdir is None:
+            raise RuntimeError(
+                f"Could not auto-locate workdir for session_id={resume_sid} under {WORKSPACE}; "
+                "pass --workdir <original_dir> (must match the original session cwd)."
+            )
+
+    if resume_sid and workdir is not None and not workdir.is_dir():
+        raise FileNotFoundError(f"Workdir not found: {workdir}")
+
+    effective_task = task or (load_task_from_dir(workdir) if workdir is not None else None)
+    if not effective_task:
+        raise ValueError("Task name is required (pass positional `task`, or `--workdir` with existing metadata).")
+
+    task_name, prompt_path = validate_environment(effective_task)
+    is_resuming = bool(resume_sid)
+
+    if workdir is None:
+        workdir = WORKSPACE / f"{task_name}_{datetime.now():%Y%m%d_%H%M%S}"
     workdir.mkdir(parents=True, exist_ok=True)
     log_path = workdir / "run.log"
     reply_path = workdir / "reply.txt"
     summary_path = workdir / "summary.json"
 
-    prompt = prompt_path.read_text(encoding="utf-8")
-    options = make_options(model, task_name, workdir, effort, max_turns, max_command_ms)
+    previous_runs: list[dict] = []
+    if is_resuming and summary_path.exists():
+        try:
+            prev = json.loads(summary_path.read_text(encoding="utf-8"))
+            prev_history = prev.pop("previous_runs", [])
+            if isinstance(prev_history, list):
+                previous_runs.extend(prev_history)
+            previous_runs.append(prev)
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    if is_resuming:
+        prompt = resume_prompt or RESUME_PROMPT_TEMPLATE.format(workdir=workdir)
+    else:
+        prompt = prompt_path.read_text(encoding="utf-8")
+
+    options = make_options(
+        model,
+        task_name,
+        workdir,
+        effort,
+        max_turns,
+        max_command_ms,
+        resume=resume_sid,
+        fork_session=fork_session,
+    )
 
     started_at = datetime.now().isoformat(timespec="seconds")
     t0 = time.monotonic()
     state: dict = {
+        "session_id": resume_sid,
         "status": "completed",
         "subtype": None,
         "cost_usd": None,
@@ -383,16 +565,23 @@ async def main(
         "last_assistant_text": None,
         "error": None,
     }
+    session_meta = {"task": task_name, "model": model, "effort": effort}
 
-    with log_path.open("w", encoding="utf-8") as log:
+    log_mode = "a" if (is_resuming and log_path.exists()) else "w"
+    with log_path.open(log_mode, encoding="utf-8") as log:
+        start_tag = "Resume" if is_resuming else "Start"
         _log_line(
             log,
-            "Start",
+            start_tag,
             f"task={task_name} model={model} effort={effort} "
-            f"max_turns={max_turns} max_seconds={max_seconds} max_command_ms={max_command_ms}",
+            f"max_turns={max_turns} max_seconds={max_seconds} max_command_ms={max_command_ms} "
+            f"resume={resume_sid} fork_session={fork_session}",
         )
         try:
-            await asyncio.wait_for(run_agent(prompt, options, log, state), timeout=max_seconds)
+            await asyncio.wait_for(
+                run_agent(prompt, options, log, state, workdir=workdir, meta=session_meta),
+                timeout=max_seconds,
+            )
         except asyncio.TimeoutError:
             state["status"] = "timeout"
             state["error"] = f"exceeded {max_seconds} seconds"
@@ -418,6 +607,9 @@ async def main(
 
     summary = {
         "task": task_name,
+        "session_id": state["session_id"],
+        "resumed_from": resume_sid,
+        "fork_session": fork_session,
         "model": model,
         "effort": effort,
         "max_turns": max_turns,
@@ -442,8 +634,11 @@ async def main(
         "init_env": state["init_env"],
         "error": state["error"],
     }
+    if previous_runs:
+        summary["previous_runs"] = previous_runs
     summary_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
 
+    print(f"session_id: {state['session_id']}")
     print(f"workspace: {workdir}")
     print(f"log: {log_path}")
     print(f"summary: {summary_path}")
@@ -460,12 +655,17 @@ async def main(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run an AnalogPortBench task with Claude Agent SDK.")
-    parser.add_argument("task", help="Task prompt name (with or without .txt)")
+    parser.add_argument("task", nargs="?", default=None, help="Task prompt name (optional with --workdir/--resume-session)")
     parser.add_argument("--model", default="deepseek-flash[1m]")
     parser.add_argument("--effort", default="medium", choices=["low", "medium", "high", "xhigh", "max"])
     parser.add_argument("--max-turns", type=int, default=200)
     parser.add_argument("--max-seconds", type=int, default=WALL_CLOCK_SECONDS)
     parser.add_argument("--max-command-ms", type=int, default=MAX_COMMAND_MS)
+    parser.add_argument("--workdir", default=None, help="Explicit workspace directory (used for new or resumed runs)")
+    parser.add_argument("--resume-session", "--resume", dest="resume_session", default=None, help="Resume an existing Claude Agent SDK session by session_id")
+    parser.add_argument("--auto-resume", action="store_true", help="Auto-load session_id from --workdir (session_state.json, summary.json, or run.log)")
+    parser.add_argument("--resume-prompt", default=None, help="Custom continuation prompt when resuming a session")
+    parser.add_argument("--fork-session", action="store_true", help="Fork into a new session ID when resuming")
     return parser.parse_args()
 
 
@@ -480,6 +680,11 @@ if __name__ == "__main__":
                 args.effort,
                 args.max_turns,
                 args.max_command_ms,
+                resume_session=args.resume_session,
+                auto_resume=args.auto_resume,
+                workdir_override=args.workdir,
+                resume_prompt=args.resume_prompt,
+                fork_session=args.fork_session,
             )
         )
     except Exception as exc:

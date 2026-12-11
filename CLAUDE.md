@@ -64,6 +64,31 @@ Batch outputs: per-task subdirectories plus `batch_summary.json` and `batch_summ
 in the batch directory. `run_batch.py` **does not score**; it only records runner status
 and whether `reply.txt` exists. A `completed` summary does not mean the design meets specs.
 
+### Resume an interrupted run
+
+The agent runner saves the Claude Agent SDK `session_id` in `session_state.json` and
+`summary.json` and prints it at the end. Resume the same conversation instead of starting
+over when a run was interrupted or hit a budget:
+
+```powershell
+# Resume by existing workspace directory (session_id is auto-loaded)
+D:\anaconda\envs\py312\python.exe run_claude_agent_sdk.py `
+  --workdir experiments\<task>_<timestamp> --auto-resume --max-seconds 7200
+
+# Resume by explicit session id (workdir is located under experiments/)
+D:\anaconda\envs\py312\python.exe run_claude_agent_sdk.py `
+  --resume-session <session_id> --max-seconds 7200
+
+# Batch retries: resume incomplete task dirs with their saved sessions
+D:\anaconda\envs\py312\python.exe run_batch.py --tasks <task ids> `
+  --batch-dir experiments\<batch> --auto-resume --resume-prompt "Continue the interrupted design attempt." `
+  --retries 1 --max-seconds 7200 -j 2
+```
+
+Use `--fork-session` when the resumed branch should get a new session id. `--auto-resume`
+requires an existing `--workdir`; `--resume-session` can locate the workdir automatically
+under `experiments/`.
+
 ### Run the paper-style baseline
 
 ```powershell

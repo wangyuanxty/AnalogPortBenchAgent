@@ -9,6 +9,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from run_claude_agent_sdk import load_session_id
+
 for _stream in (sys.stdout, sys.stderr):
     if hasattr(_stream, "reconfigure"):
         _stream.reconfigure(encoding="utf-8", errors="replace")
@@ -78,6 +80,26 @@ def find_existing_completed(batch_dir: Path, task: str) -> dict | None:
     return None
 
 
+def find_latest_resumable_workdir(batch_dir: Path, task: str) -> Path | None:
+    """Return the latest incomplete task directory in batch_dir that has a saved session ID."""
+    candidates = sorted(
+        (p for p in batch_dir.glob(f"{task}_*") if p.is_dir()),
+        reverse=True,
+    )
+    for workdir in candidates:
+        summary_file = workdir / "summary.json"
+        if summary_file.exists():
+            try:
+                data = json.loads(summary_file.read_text(encoding="utf-8"))
+                if data.get("status") == "completed" and data.get("reply_exists"):
+                    continue
+            except Exception:
+                pass
+        if load_session_id(workdir):
+            return workdir
+    return None
+
+
 def find_latest_summary(batch_dir: Path, task: str, started_after: float) -> tuple[dict | None, Path | None]:
     candidates = sorted(batch_dir.glob(f"{task}_*/summary.json"), reverse=True)
     for summary_file in candidates:
@@ -112,7 +134,7 @@ async def run_one_task(
     env = os.environ.copy()
     env["ANALOGPORTBENCH_WORKSPACE"] = str(batch_dir)
 
-    cmd = [
+    base_cmd = [
         sys.executable,
         str(RUNNER_SCRIPT),
         task,
@@ -133,9 +155,22 @@ async def run_one_task(
 
     async with sem:
         for attempt in range(1, max_attempts + 1):
+            resume_workdir = find_latest_resumable_workdir(batch_dir, task) if args.auto_resume else None
+            cmd = list(base_cmd)
+            if resume_workdir is not None:
+                cmd.extend(["--workdir", str(resume_workdir), "--auto-resume"])
+                if args.resume_prompt:
+                    cmd.extend(["--resume-prompt", args.resume_prompt])
+
             suffix = "" if attempt == 1 else f".retry{attempt - 1}"
             runner_log = runner_logs_dir / f"{task}{suffix}.log"
-            print(f"[{idx}/{total}] START {task} (attempt {attempt}/{max_attempts})")
+            if resume_workdir is not None:
+                print(
+                    f"[{idx}/{total}] RESUME {task} "
+                    f"(from {resume_workdir.name}, attempt {attempt}/{max_attempts})"
+                )
+            else:
+                print(f"[{idx}/{total}] START {task} (attempt {attempt}/{max_attempts})")
             wall_start = time.time()
             t0 = time.monotonic()
 
@@ -154,7 +189,18 @@ async def run_one_task(
                     active_procs.discard(proc)
 
             elapsed = round(time.monotonic() - t0, 2)
-            summary, workdir = find_latest_summary(batch_dir, task, wall_start)
+            summary: dict | None = None
+            workdir: Path | None = None
+            if resume_workdir is not None:
+                summary_file = resume_workdir / "summary.json"
+                if summary_file.exists() and summary_file.stat().st_mtime + 2.0 >= wall_start:
+                    try:
+                        summary = json.loads(summary_file.read_text(encoding="utf-8"))
+                        workdir = resume_workdir
+                    except Exception:
+                        summary = None
+            if summary is None:
+                summary, workdir = find_latest_summary(batch_dir, task, wall_start)
 
             if summary is not None:
                 record = dict(summary)
@@ -234,6 +280,7 @@ def write_batch_reports(batch_dir: Path, results: list[dict], wall_elapsed: floa
             "max_command_ms": args.max_command_ms,
             "retries": args.retries,
             "skip_completed": args.skip_completed,
+            "auto_resume": args.auto_resume,
         },
         "stats": {
             "total": total,
@@ -253,6 +300,7 @@ def write_batch_reports(batch_dir: Path, results: list[dict], wall_elapsed: floa
     csv_path = batch_dir / "batch_summary.csv"
     fieldnames = [
         "task",
+        "session_id",
         "status",
         "reply_exists",
         "reply_bytes",
@@ -359,6 +407,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("-j", "--concurrency", type=int, default=4, help="Max parallel tasks (default: 4).")
     parser.add_argument("--batch-dir", help="Output directory for this batch (reusable for --skip-completed).")
     parser.add_argument("--skip-completed", action="store_true", help="Skip tasks already completed in batch-dir.")
+    parser.add_argument("--auto-resume", action="store_true", help="Resume incomplete task directories with saved session_id.")
+    parser.add_argument("--resume-prompt", default=None, help="Custom continuation prompt forwarded when resuming.")
     parser.add_argument("--retries", type=int, default=0, help="Retries for failed tasks (default: 0).")
     parser.add_argument("--retry-on-timeout", action="store_true", help="Also retry tasks that timed out.")
     parser.add_argument("--dry-run", action="store_true", help="List matched tasks without running them.")
