@@ -18,7 +18,7 @@ The agent must never see the official testbenches, reference designs, results, o
 - `run_claude_agent_sdk.py` — single-task agent runner (Claude Agent SDK).
 - `run_batch.py` — parallel batch orchestrator; spawns the single-task runner.
 - `run_paper_baseline.py` — paper-style zero-shot/feedback baseline over the Anthropic
-  Messages API (SSE streaming by default).
+  Messages API (SSE streaming by default, explicit `--effort`, 128K output cap).
 - `test/` — pytest files plus local test/smoke run outputs (git-ignored).
 - `test/test_guards.py` — pytest coverage for the agent's path/timeout/background hooks.
 - `AnalogPortBench/` — upstream benchmark clone (nested git repository, git-ignored).
@@ -69,10 +69,14 @@ and whether `reply.txt` exists. A `completed` summary does not mean the design m
 ```powershell
 D:\anaconda\envs\py312\python.exe run_paper_baseline.py `
   --mode feedback --max-attempts 3 --tasks T1__cm_simple__spec `
-  --stream --model deepseek-flash `
+  --effort medium --stream --model deepseek-flash `
   --base-url http://103.221.143.59:52135 --api-key $env:ANTHROPIC_API_KEY `
   --out-dir test\test_paper_stream
 ```
+
+`--effort` is passed to the API as `output_config.effort` (default `medium`).
+`--max-tokens` defaults to `131072` (128K); it is a ceiling, not a target.
+T4 tasks are evaluated on attempt 1 only, matching the paper.
 
 The direct Anthropic Messages API accepts `deepseek-flash`; the `[1M]` suffix is a
 Claude Code/Agent SDK alias and returns 503 when sent directly. Use `test/` for local
@@ -121,11 +125,13 @@ D:\anaconda\envs\py312\python.exe benchmark\evaluate.py ota_tele `
 2. A fresh workspace `experiments/<task>_<timestamp>/` is created and used as `cwd`.
 3. The original task prompt is sent verbatim as the user message. The system prompt only
    adds environment/tool/boundary/verification instructions.
-4. The Agent SDK runs one autonomous loop with tools `PowerShell, Read, Write, Edit, Glob,
-   Grep`, `permission_mode="dontAsk"`, settings/skills/plugins/MCP disabled.
+4. The Agent SDK runs one autonomous loop with tools `Read, Write, Edit, Glob, Grep` plus
+   the OS shell tool (`PowerShell` on Windows, `Bash` on Linux), `permission_mode="dontAsk"`,
+   settings/skills/plugins/MCP disabled.
 5. `make_hooks()` installs `PreToolUse` guards:
-   - PowerShell: deny `run_in_background`, `Start-Process/Start-Job`, scoring scripts,
-     and benchmark directories; cap every command at `--max-command-ms` (default 120 s).
+   - Shell tool (PowerShell on Windows, Bash on Linux): deny `run_in_background`,
+     `Start-Process/Start-Job`, `nohup/setsid`, a trailing `&`, scoring scripts, and
+     benchmark directories; cap every command at `--max-command-ms` (default 120 s).
    - Read/Write/Edit/Glob/Grep: restrict paths to the run workspace plus the SKY130 PDK.
 6. `run_agent()` logs every SDK message to `run.log`, captures the last assistant text,
    and stores `ResultMessage` status/cost/turns in `summary.json`.
@@ -157,7 +163,9 @@ separate manual step.
 
 ## Configuration and invariants
 
-- Default model: `deepseek-flash[1m]`; default effort: `medium`.
+- Default agent model: `deepseek-flash[1m]`; default effort: `medium`.
+- Paper baseline defaults to `deepseek-flash[1M]`; with the proxy use
+  `--model deepseek-flash`. Its default effort is `medium` and is passed explicitly.
 - API base URL defaults to `http://103.221.143.59:52135`; the key comes from
   `ANTHROPIC_API_KEY` and is never stored in the repository.
 - Environment overrides: `ANALOGPORTBENCH_REPO`, `ANALOGPORTBENCH_WORKSPACE` (despite the
@@ -169,4 +177,20 @@ separate manual step.
 - Do not give the agent scoring access: no `score_answer.py` in prompts/tools, no benchmark
   paths outside the workspace, no background commands. `test/test_guards.py` protects these
   invariants.
-- On Windows the Agent SDK exposes the shell tool as `PowerShell`, not `Bash`.
+- The Agent SDK shell tool is OS-dependent: `PowerShell` on Windows, `Bash` on Linux.
+
+### Remote Linux runs
+
+The project is also deployed on a remote Linux host (credentials are kept outside the
+repo; do not commit host, password, or API key):
+
+- Project: `/root/AnalogPortBenchAgent`
+- Conda env: `/opt/analog` (Python 3.11, ngspice 41, `anthropic`, `openai`,
+  `claude-agent-sdk`)
+- PDK: `/root/AnalogPortBenchAgent/pdk/sky130A`
+- Upstream benchmark: `/root/AnalogPortBenchAgent/AnalogPortBench`
+
+Run with `/opt/analog/bin/python`, set `PDK_ROOT`, `NGSPICE=/opt/analog/bin/ngspice`,
+`PYTHONUTF8=1`, and the API env vars. Batch/agent outputs are under
+`/root/AnalogPortBenchAgent/experiments/`; after a run, archive the batch directory and
+copy it back to the local `experiments/` directory.
