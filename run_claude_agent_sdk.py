@@ -42,16 +42,18 @@ BASE_URL = os.environ.get("ANTHROPIC_BASE_URL", "http://103.221.143.59:52135")
 API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 MAX_COMMAND_MS = 120000
 WALL_CLOCK_SECONDS = 3600
-TOOLS = ["PowerShell", "Read", "Write", "Edit", "Glob", "Grep"]
+SHELL_TOOL = "PowerShell" if os.name == "nt" else "Bash"
+TOOLS = [SHELL_TOOL, "Read", "Write", "Edit", "Glob", "Grep"]
 
 BLOCKED_PS_PATTERNS = [
     re.compile(r"\b(?:start-process|saps|start-job|sajb|start-threadjob)\b", re.IGNORECASE),
     re.compile(r"-asjob\b", re.IGNORECASE),
     re.compile(r"diagnostics\.process", re.IGNORECASE),
     re.compile(r"\bcmd(?:\.exe)?\s+/c\s+start\b", re.IGNORECASE),
+    re.compile(r"\b(?:nohup|setsid|disown)\b", re.IGNORECASE),
+    re.compile(r"(?<![&>])&(?!&|>)"),
     re.compile(r"score_answer", re.IGNORECASE),
     re.compile(r"benchmark[\\/]llm", re.IGNORECASE),
-    re.compile(r"\banalogportbench\b", re.IGNORECASE),
     re.compile(r"(?:^|[\s'\"\\/])(?:references|results)(?:[\\/]|[\s'\"]|$)", re.IGNORECASE),
 ]
 
@@ -174,7 +176,7 @@ def make_hooks(workdir: Path, pdk: Path, max_command_ms: int) -> dict:
 
     return {
         "PreToolUse": [
-            HookMatcher(matcher="PowerShell", hooks=[guard_powershell], timeout=10.0),
+            HookMatcher(matcher=SHELL_TOOL, hooks=[guard_powershell], timeout=10.0),
             HookMatcher(matcher="Read|Write|Edit|Glob|Grep", hooks=[guard_file_tools], timeout=10.0),
         ]
     }
@@ -196,7 +198,7 @@ Rules:
 - Do not read, list, search, or inspect anything outside the workspace except the SKY130 PDK.
 - Do not read or use reference designs, hidden testbenches, scoring scripts, or results.
 - Do not call, search for, or use any external scoring script.
-- Do not use run_in_background or Start-Process; every command runs in the foreground.
+- Do not use run_in_background, Start-Process, nohup, setsid, or a trailing `&`; run every command in the foreground.
 - Every command is killed after {timeout_s} seconds. Keep simulations short and use timeouts in scripts.
 - Do not modify anything outside the workspace.
 
