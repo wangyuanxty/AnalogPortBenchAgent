@@ -702,7 +702,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--base-url", default=os.environ.get("ANTHROPIC_BASE_URL", "https://api.deepseek.com/anthropic"))
     parser.add_argument("--api-key", default=os.environ.get("ANTHROPIC_API_KEY", ""))
     parser.add_argument("--model", default="deepseek-flash[1M]")
-    parser.add_argument("--max-tokens", type=int, default=1000000)
+    parser.add_argument("--max-tokens", type=int, default=131072)
     parser.add_argument("--temperature", type=float, default=None)
     parser.add_argument(
         "--stream",
