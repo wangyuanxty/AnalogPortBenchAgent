@@ -149,6 +149,8 @@ async def run_one_task(
         "--max-command-ms",
         str(args.max_command_ms),
     ]
+    if args.skill_plugin:
+        base_cmd.extend(["--skill-plugin", str(Path(args.skill_plugin).resolve())])
 
     max_attempts = 1 + max(0, args.retries)
     last_record: dict = {}
@@ -281,6 +283,7 @@ def write_batch_reports(batch_dir: Path, results: list[dict], wall_elapsed: floa
             "retries": args.retries,
             "skip_completed": args.skip_completed,
             "auto_resume": args.auto_resume,
+            "skill_plugin": str(Path(args.skill_plugin).resolve()) if args.skill_plugin else None,
         },
         "stats": {
             "total": total,
@@ -353,6 +356,12 @@ async def run_batch(args: argparse.Namespace) -> int:
         print("[fatal] ANTHROPIC_API_KEY environment variable is not set.", file=sys.stderr)
         return 2
 
+    if args.skill_plugin:
+        plugin_path = Path(args.skill_plugin).resolve()
+        if not (plugin_path / ".claude-plugin" / "plugin.json").exists():
+            print(f"[fatal] Invalid --skill-plugin directory: {plugin_path}", file=sys.stderr)
+            return 2
+
     batch_dir = (
         Path(args.batch_dir).resolve()
         if args.batch_dir
@@ -419,6 +428,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-turns", type=int, default=200)
     parser.add_argument("--max-seconds", type=int, default=3600)
     parser.add_argument("--max-command-ms", type=int, default=120000)
+    parser.add_argument("--skill-plugin", default=None, help="Path to local read-only skill plugin directory.")
     return parser.parse_args()
 
 

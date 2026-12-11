@@ -94,18 +94,58 @@ def _resolve_tool_path(raw_path: str, workdir: Path) -> Path:
     return candidate.resolve()
 
 
-def make_hooks(workdir: Path, pdk: Path, max_command_ms: int) -> dict:
+def inspect_skill_plugin(plugin_dir: Path) -> tuple[str, list[str]]:
+    plugin_resolved = Path(plugin_dir).resolve()
+    manifest_path = plugin_resolved / ".claude-plugin" / "plugin.json"
+    if not manifest_path.exists():
+        raise FileNotFoundError(f"Plugin manifest not found: {manifest_path}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    plugin_name = str(manifest.get("name") or plugin_resolved.name).strip()
+
+    skills_dir = plugin_resolved / "skills"
+    skill_names: list[str] = []
+    if skills_dir.is_dir():
+        for skill_md in sorted(skills_dir.glob("*/SKILL.md")):
+            skill_name = skill_md.parent.name
+            for line in skill_md.read_text(encoding="utf-8", errors="replace").splitlines()[:20]:
+                stripped = line.strip()
+                if stripped.startswith("name:"):
+                    cand = stripped.split(":", 1)[1].strip().strip("'\"")
+                    if cand:
+                        skill_name = cand
+                    break
+            skill_names.append(skill_name)
+    if not skill_names:
+        raise FileNotFoundError(f"No skills/*/SKILL.md found under {plugin_resolved}")
+    return plugin_name, skill_names
+
+
+def make_hooks(
+    workdir: Path,
+    pdk: Path,
+    max_command_ms: int,
+    plugin_dir: Path | None = None,
+) -> dict:
     workdir_resolved = workdir.resolve()
     pdk_resolved = pdk.resolve()
+    plugin_resolved = plugin_dir.resolve() if plugin_dir is not None else None
     base_dir_resolved = BASE_DIR.resolve()
     base_dir_norm = str(base_dir_resolved).replace("\\", "/").rstrip("/").lower()
     workdir_norm = str(workdir_resolved).replace("\\", "/").rstrip("/").lower()
     pdk_norm = str(pdk_resolved).replace("\\", "/").rstrip("/").lower()
+    plugin_norm = str(plugin_resolved).replace("\\", "/").rstrip("/").lower() if plugin_resolved else None
 
     base_path_re = re.compile(
         re.escape(str(base_dir_resolved)).replace(r"\\", r"[\\/]") + r"(?:[\\/][^\s'\"`;|&<>]*)?",
         re.IGNORECASE,
     )
+
+    def _is_readable_outside(target: Path) -> bool:
+        if _is_within(target, workdir_resolved) or _is_within(target, pdk_resolved):
+            return True
+        if plugin_resolved is not None and _is_within(target, plugin_resolved):
+            return True
+        return False
 
     async def guard_powershell(data, tool_use_id, context):
         tool_input = dict((data or {}).get("tool_input") or {})
@@ -124,6 +164,10 @@ def make_hooks(workdir: Path, pdk: Path, max_command_ms: int) -> dict:
                 or ref.startswith(workdir_norm + "/")
                 or ref == pdk_norm
                 or ref.startswith(pdk_norm + "/")
+                or (
+                    plugin_norm is not None
+                    and (ref == plugin_norm or ref.startswith(plugin_norm + "/"))
+                )
             )
             if ref.startswith(base_dir_norm) and not allowed_ref:
                 return _deny(f"access outside workspace and PDK is disabled: {match.group(0)}")
@@ -154,15 +198,15 @@ def make_hooks(workdir: Path, pdk: Path, max_command_ms: int) -> dict:
             if not raw:
                 return _deny("Read requires a file path.")
             target = _resolve_tool_path(str(raw), workdir_resolved)
-            if not (_is_within(target, workdir_resolved) or _is_within(target, pdk_resolved)):
-                return _deny("Read is restricted to workspace and SKY130 PDK.")
-            return _allow("read path inside workspace or PDK")
+            if not _is_readable_outside(target):
+                return _deny("Read is restricted to workspace, SKY130 PDK, and mounted skill plugin.")
+            return _allow("read path inside allowed directories")
 
         if tool_name in ("Glob", "Grep"):
             raw = tool_input.get("path")
             target = _resolve_tool_path(str(raw), workdir_resolved) if raw else workdir_resolved
-            if not (_is_within(target, workdir_resolved) or _is_within(target, pdk_resolved)):
-                return _deny(f"{tool_name} is restricted to workspace and SKY130 PDK.")
+            if not _is_readable_outside(target):
+                return _deny(f"{tool_name} is restricted to workspace, SKY130 PDK, and mounted skill plugin.")
             pattern = str(tool_input.get("pattern") or "")
             if tool_name == "Glob" and (
                 ".." in Path(pattern).parts
@@ -170,7 +214,7 @@ def make_hooks(workdir: Path, pdk: Path, max_command_ms: int) -> dict:
                 or pattern.startswith(("/", "\\"))
             ):
                 return _deny("Glob pattern cannot escape the search root.")
-            return _allow("search path inside workspace or PDK")
+            return _allow("search path inside allowed directories")
 
         return _allow("tool permitted")
 
@@ -182,22 +226,43 @@ def make_hooks(workdir: Path, pdk: Path, max_command_ms: int) -> dict:
     }
 
 
-def make_system_prompt(task: str, workdir: Path, max_command_ms: int) -> str:
+def make_system_prompt(
+    task: str,
+    workdir: Path,
+    max_command_ms: int,
+    plugin_dir: Path | None = None,
+    skill_names: list[str] | None = None,
+) -> str:
     timeout_s = max(1, max_command_ms // 1000)
+    tools_list = TOOLS + (["Skill"] if plugin_dir is not None else [])
+    plugin_env_line = (
+        f"\n- Skill plugin (read-only, env SKILL_PLUGIN_DIR): {plugin_dir.resolve()} "
+        f"(skills: {', '.join(skill_names or [])})"
+        if plugin_dir is not None
+        else ""
+    )
+    plugin_rule_line = (
+        "\n- Invoke the loaded porting skill via the Skill tool first and follow its workflow."
+        if plugin_dir is not None
+        else ""
+    )
+    outside_scope = "the SKY130 PDK or the mounted read-only skill plugin" if plugin_dir is not None else "the SKY130 PDK"
+
     return f"""You are an analog integrated circuit designer. Work autonomously.
 
 Environment:
 - Task id: {task}
 - Workspace: {workdir}
 - You may read and write only inside the workspace.
-- The SKY130 PDK at {PDK} is read-only simulation data.
-- Tools: {", ".join(TOOLS)}.
-- ngspice: {NGSPICE}
+- The SKY130 PDK at {PDK} is read-only simulation data.{plugin_env_line}
+- Tools: {", ".join(tools_list)}.
+- Python (env PYTHON_EXE): {sys.executable}
+- ngspice (env NGSPICE): {NGSPICE}
 
 Rules:
-- Do not read, list, search, or inspect anything outside the workspace except the SKY130 PDK.
+- Do not read, list, search, or inspect anything outside the workspace except {outside_scope}.
 - Do not read or use reference designs, hidden testbenches, scoring scripts, or results.
-- Do not call, search for, or use any external scoring script.
+- Do not call, search for, or use any external scoring script.{plugin_rule_line}
 - Do not use run_in_background, Start-Process, nohup, setsid, or a trailing `&`; run every command in the foreground.
 - Every command is killed after {timeout_s} seconds. Keep simulations short and use timeouts in scripts.
 - Do not modify anything outside the workspace.
@@ -214,7 +279,7 @@ Verification:
 RESUME_PROMPT_TEMPLATE = (
     "Continue working on the analog circuit porting task in {workdir} from the existing "
     "workspace files and simulation results. Do not repeat completed simulations; finish "
-    "verifying all specifications and write your final complete reply to {workdir}\\reply.txt."
+    "verifying all specifications and write your final complete reply to {reply_path}."
 )
 SESSION_ID_RE = re.compile(r"['\"]session_id['\"]\s*:\s*['\"]([0-9a-fA-F-]{8,})['\"]")
 
@@ -305,31 +370,63 @@ def make_options(
     max_command_ms: int,
     resume: str | None = None,
     fork_session: bool = False,
+    skill_plugin: Path | str | None = None,
 ) -> ClaudeAgentOptions:
     env = {
         "ANTHROPIC_BASE_URL": BASE_URL,
         "ANTHROPIC_API_KEY": API_KEY,
         "PDK_ROOT": str(PDK),
         "NGSPICE": NGSPICE,
+        "PYTHON_EXE": sys.executable,
         "API_TIMEOUT_MS": "180000",
         "CLAUDE_CODE_EFFORT_LEVEL": effort,
         "CLAUDE_EFFORT": effort,
     }
+
+    plugin_resolved: Path | None = Path(skill_plugin).resolve() if skill_plugin else None
+    if plugin_resolved is not None:
+        env["SKILL_PLUGIN_DIR"] = str(plugin_resolved)
+    if plugin_resolved is not None:
+        plugin_name, skill_names = inspect_skill_plugin(plugin_resolved)
+        tools = TOOLS + ["Skill"]
+        allowed_tools = (
+            TOOLS
+            + [f"Skill({plugin_name}:{s})" for s in skill_names]
+            + [f"Skill({s})" for s in skill_names]
+        )
+        plugins = [{"type": "local", "path": str(plugin_resolved)}]
+        add_dirs = [str(plugin_resolved)]
+        skills_opt: list[str] = []
+    else:
+        skill_names = None
+        tools = TOOLS
+        allowed_tools = TOOLS
+        plugins = []
+        add_dirs = []
+        skills_opt = []
+
     return ClaudeAgentOptions(
-        system_prompt=make_system_prompt(task, workdir, max_command_ms),
-        tools=TOOLS,
-        allowed_tools=TOOLS,
+        system_prompt=make_system_prompt(
+            task,
+            workdir,
+            max_command_ms,
+            plugin_dir=plugin_resolved,
+            skill_names=skill_names,
+        ),
+        tools=tools,
+        allowed_tools=allowed_tools,
         permission_mode="dontAsk",
         setting_sources=[],
-        skills=[],
-        plugins=[],
+        skills=skills_opt,
+        plugins=plugins,
+        add_dirs=add_dirs,
         mcp_servers={},
         strict_mcp_config=True,
         model=model,
         effort=effort,
         max_turns=max_turns,
         include_partial_messages=False,
-        hooks=make_hooks(workdir, PDK, max_command_ms),
+        hooks=make_hooks(workdir, PDK, max_command_ms, plugin_dir=plugin_resolved),
         cwd=str(workdir),
         env=env,
         resume=resume,
@@ -479,6 +576,7 @@ async def main(
     workdir_override: str | None = None,
     resume_prompt: str | None = None,
     fork_session: bool = False,
+    skill_plugin: str | None = None,
 ) -> int:
     if auto_resume and not workdir_override:
         raise ValueError("--auto-resume requires --workdir <existing_run_dir>.")
@@ -532,10 +630,11 @@ async def main(
             pass
 
     if is_resuming:
-        prompt = resume_prompt or RESUME_PROMPT_TEMPLATE.format(workdir=workdir)
+        prompt = resume_prompt or RESUME_PROMPT_TEMPLATE.format(workdir=workdir, reply_path=reply_path)
     else:
         prompt = prompt_path.read_text(encoding="utf-8")
 
+    plugin_path = Path(skill_plugin).resolve() if skill_plugin else None
     options = make_options(
         model,
         task_name,
@@ -545,6 +644,7 @@ async def main(
         max_command_ms,
         resume=resume_sid,
         fork_session=fork_session,
+        skill_plugin=plugin_path,
     )
 
     started_at = datetime.now().isoformat(timespec="seconds")
@@ -565,7 +665,12 @@ async def main(
         "last_assistant_text": None,
         "error": None,
     }
-    session_meta = {"task": task_name, "model": model, "effort": effort}
+    session_meta = {
+        "task": task_name,
+        "model": model,
+        "effort": effort,
+        "skill_plugin": str(plugin_path) if plugin_path else None,
+    }
 
     log_mode = "a" if (is_resuming and log_path.exists()) else "w"
     with log_path.open(log_mode, encoding="utf-8") as log:
@@ -610,6 +715,7 @@ async def main(
         "session_id": state["session_id"],
         "resumed_from": resume_sid,
         "fork_session": fork_session,
+        "skill_plugin": str(plugin_path) if plugin_path else None,
         "model": model,
         "effort": effort,
         "max_turns": max_turns,
@@ -666,6 +772,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--auto-resume", action="store_true", help="Auto-load session_id from --workdir (session_state.json, summary.json, or run.log)")
     parser.add_argument("--resume-prompt", default=None, help="Custom continuation prompt when resuming a session")
     parser.add_argument("--fork-session", action="store_true", help="Fork into a new session ID when resuming")
+    parser.add_argument("--skill-plugin", default=None, help="Path to local read-only skill plugin directory (e.g. plugins/analog-porting)")
     return parser.parse_args()
 
 
@@ -685,6 +792,7 @@ if __name__ == "__main__":
                 workdir_override=args.workdir,
                 resume_prompt=args.resume_prompt,
                 fork_session=args.fork_session,
+                skill_plugin=args.skill_plugin,
             )
         )
     except Exception as exc:

@@ -1,0 +1,5 @@
+{
+  "name": "analog-porting",
+  "version": "0.1.0",
+  "description": "Physics-grounded workflow for porting analog circuits across process nodes (e.g., 0.18 um to SKY130) with empirical PDK gm/Id characterization, headroom-aware topology escalation, and sound infeasibility checks. Use whenever asked to port an analog circuit, resize or redesign under reduced VDD headroom, or verify whether specifications are achievable."
+}

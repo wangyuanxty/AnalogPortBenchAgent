@@ -1,0 +1,5 @@
+{
+  "name": "analog-porting",
+  "version": "0.1.0",
+  "description": "Workflow for porting analog circuits across process nodes (e.g., 0.18 um to SKY130) with empirical PDK gm/Id characterization and sensitivity trust-region sizing. Use whenever asked to port an analog circuit, resize devices for a target technology, or optimize circuit specifications in ngspice."
+}

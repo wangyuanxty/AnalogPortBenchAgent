@@ -1,0 +1,5 @@
+{
+  "name": "analog-porting",
+  "version": "0.1.0",
+  "description": "Physics-grounded Bi-Level CEGIS skill with PDK gm/Id manifold characterization and sensitivity trust-region sizing."
+}
