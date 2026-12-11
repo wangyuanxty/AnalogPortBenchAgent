@@ -206,7 +206,7 @@ Verification:
 1. Build your own ngspice testbench from the task conditions.
 2. Iterate until your own measurements satisfy every specification.
 3. Follow the exact output format specified in the task prompt.
-4. Write your final complete reply to {workdir}\\reply.txt.
+4. Write your final complete reply to {workdir / 'reply.txt'}.
 5. Stop when you believe the design meets the specifications (or you have completed the required report).
 """
 
