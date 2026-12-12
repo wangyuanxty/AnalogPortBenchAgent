@@ -60,6 +60,8 @@ BLOCKED_PS_PATTERNS = [
     re.compile(r"diagnostics\.process", re.IGNORECASE),
     re.compile(r"\bcmd(?:\.exe)?\s+/c\s+start\b", re.IGNORECASE),
     re.compile(r"\b(?:nohup|setsid|disown)\b", re.IGNORECASE),
+    re.compile(r"\b(?:stop-process|taskkill|pkill)\b", re.IGNORECASE),
+    re.compile(r"\bkill\s+(?:-?\d|\$)", re.IGNORECASE),
     re.compile(r"(?<![&>])&(?!&|>)"),
     re.compile(r"score_answer", re.IGNORECASE),
     re.compile(r"benchmark[\\/]llm", re.IGNORECASE),
