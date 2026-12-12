@@ -62,7 +62,7 @@ BLOCKED_PS_PATTERNS = [
     re.compile(r"\b(?:nohup|setsid|disown)\b", re.IGNORECASE),
     re.compile(r"\b(?:stop-process|taskkill|pkill)\b", re.IGNORECASE),
     re.compile(r"\bkill\s+(?:-?\d|\$)", re.IGNORECASE),
-    re.compile(r"(?<![&>])&(?!&|>)"),
+    re.compile(r"(?<![&>])&\s*(?:$|;)") if SHELL_TOOL == "PowerShell" else re.compile(r"(?<![&>])&(?!&|>)"),
     re.compile(r"score_answer", re.IGNORECASE),
     re.compile(r"benchmark[\\/]llm", re.IGNORECASE),
     re.compile(r"(?:^|[\s'\"\\/])(?:references|results)(?:[\\/]|[\s'\"]|$)", re.IGNORECASE),
@@ -418,7 +418,7 @@ def make_options(
         )
         plugins = [{"type": "local", "path": str(plugin_resolved)}]
         add_dirs = [str(plugin_resolved)]
-        skills_opt: list[str] = []
+        skills_opt: list[str] = [f"{plugin_name}:{s}" for s in skill_names] + list(skill_names)
     else:
         skill_names = None
         tools = TOOLS
