@@ -396,7 +396,7 @@ def make_options(
         )
         plugins = [{"type": "local", "path": str(plugin_resolved)}]
         add_dirs = [str(plugin_resolved)]
-        skills_opt: list[str] = list(skill_names)
+        skills_opt: list[str] = []
     else:
         skill_names = None
         tools = TOOLS

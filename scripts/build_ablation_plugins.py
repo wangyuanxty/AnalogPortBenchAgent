@@ -27,7 +27,7 @@ VARIANTS = {
             "resize or redesign under reduced VDD headroom, or verify whether "
             "specifications are achievable."
         ),
-        "compatibility": "Python 3.10+, numpy, scipy, ngspice, SKY130 PDK (PDK_ROOT)",
+        "compatibility": "Python 3.10+, numpy, ngspice, SKY130 PDK (PDK_ROOT)",
     },
     "analog-porting-no-pdk": {
         "enabled_modules": {"cegis", "sizing"},
@@ -39,7 +39,7 @@ VARIANTS = {
             "Use whenever asked to port an analog circuit, resize or redesign under "
             "reduced VDD headroom, or verify whether specifications are achievable."
         ),
-        "compatibility": "Python 3.10+, numpy, scipy, ngspice, SKY130 PDK (PDK_ROOT)",
+        "compatibility": "Python 3.10+, numpy, ngspice, SKY130 PDK (PDK_ROOT)",
     },
     "analog-porting-no-cegis": {
         "enabled_modules": {"pdk", "sizing"},
@@ -51,7 +51,7 @@ VARIANTS = {
             "analog circuit, resize devices for a target technology, or optimize "
             "circuit specifications in ngspice."
         ),
-        "compatibility": "Python 3.10+, numpy, scipy, ngspice, SKY130 PDK (PDK_ROOT)",
+        "compatibility": "Python 3.10+, numpy, ngspice, SKY130 PDK (PDK_ROOT)",
     },
     "analog-porting-no-sizing": {
         "enabled_modules": {"pdk", "cegis"},

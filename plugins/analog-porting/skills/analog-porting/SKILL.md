@@ -1,7 +1,7 @@
 ---
 name: analog-porting
 description: Physics-grounded workflow for porting analog circuits across process nodes (e.g., 0.18 um to SKY130) with empirical PDK gm/Id characterization, headroom-aware topology escalation, sensitivity trust-region sizing, and sound infeasibility checks. Use whenever asked to port an analog circuit, resize or redesign under reduced VDD headroom, or verify whether specifications are achievable.
-compatibility: Python 3.10+, numpy, scipy, ngspice, SKY130 PDK (PDK_ROOT)
+compatibility: Python 3.10+, numpy, ngspice, SKY130 PDK (PDK_ROOT)
 ---
 
 # Analog Circuit Porting Skill
@@ -20,8 +20,8 @@ You are an analog integrated circuit designer porting a circuit to the target te
    Always run ngspice in batch mode (`$NGSPICE -b`) with short timeouts, and check every transistor's DC operating point (`id`, `vgs`, `vds`, `vdsat`, `vth`) to enforce `|Vds| >= |Vdsat|` (`n_triode <= 0`).
 2. **Autonomous Blind Testbench**: Build your own ngspice testbench strictly from the interface, test conditions, supply voltage, and specification definitions in the task prompt.
    - Verify port order, bias polarity, DC operating point convergence, input current rules (`Iin <= 1 uA`, mirrored reference, no direct input-to-output short), and sign/phase conventions (e.g., non-inverting DC phase near `0 deg` when measuring phase margin).
-3. **No-Harm Best-So-Far Guard**: Every time you simulate a valid rule-compliant netlist that improves over your previous best result (fewer failed specs / lower violation), immediately save that complete reply to `reply.txt` in your workspace so an unexpected turn/time limit never leaves an empty answer.
-4. **Strict Output Format**: Your final `reply.txt` must strictly follow the exact output format specified in the task prompt (for example, one fenced `spice` code block containing every required `.subckt` including `dut`, plus any required status line outside the block).
+3. **No-Harm Best-So-Far Guard**: Every time you simulate a valid rule-compliant netlist that improves over your previous best result (fewer failed specs / lower violation), immediately save that complete reply to `reply.txt` at the **workspace root** (`<Workspace>/reply.txt`, never inside a subdirectory such as `sim/reply.txt`) so an unexpected turn/time limit never leaves an empty answer.
+4. **Strict Output Format**: Your final `<Workspace>/reply.txt` (at the **workspace root**, matching `Environment -> Workspace`) must strictly follow the exact output format specified in the task prompt (for example, one fenced `spice` code block containing every required `.subckt` including `dut`, plus any required status line outside the block).
 
 ## Phase 1: Empirical PDK Physics Grounding (`pdk_manifold.py`)
 

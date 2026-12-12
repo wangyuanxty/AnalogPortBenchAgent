@@ -6,7 +6,7 @@ Given a JSON config specifying:
   - variables: [{"name", "init", "min", "max", "scale": "log"|"linear"}]
   - specs: [{"metric", "op": ">="|"<="|"abs<=", "limit", "weight": 1.0, "hard": false}]
 
-Performs normalized trust-region Gauss-Newton optimization (`scipy.optimize.lsq_linear`)
+Performs normalized trust-region Gauss-Newton optimization (pure-numpy box-constrained solver)
 with finite-difference local Jacobians, maintains a strict No-Harm `best_state.json`,
 and emits a `feasibility_cut` diagnostic (including Pareto gradient conflicts) whenever
 optimization stalls without satisfying all constraints.
@@ -21,7 +21,6 @@ import time
 from pathlib import Path
 
 import numpy as np
-from scipy.optimize import lsq_linear
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -291,6 +290,43 @@ def build_feasibility_cut(
     }
 
 
+def _solve_bounded_lsq(
+    A: np.ndarray,
+    b: np.ndarray,
+    lb: np.ndarray,
+    ub: np.ndarray,
+    max_sweeps: int = 200,
+    tol: float = 1e-9,
+) -> np.ndarray:
+    """Solve min ||A x - b||_2^2 s.t. lb <= x <= ub using pure numpy."""
+    H = A.T @ A
+    g = A.T @ b
+    d = len(lb)
+    try:
+        x_unc = np.linalg.solve(H, g)
+    except np.linalg.LinAlgError:
+        x_unc, *_ = np.linalg.lstsq(A, b, rcond=None)
+    if np.all(x_unc >= lb) and np.all(x_unc <= ub):
+        return x_unc
+
+    x = np.clip(x_unc, lb, ub).astype(float, copy=True)
+    for _ in range(max_sweeps):
+        max_delta = 0.0
+        for j in range(d):
+            diag = float(H[j, j])
+            if diag <= 1e-18:
+                continue
+            r_j = float(g[j]) - (float(np.dot(H[j], x)) - diag * float(x[j]))
+            x_new = float(np.clip(r_j / diag, lb[j], ub[j]))
+            diff = abs(x_new - float(x[j]))
+            if diff > max_delta:
+                max_delta = diff
+            x[j] = x_new
+        if max_delta < tol:
+            break
+    return x
+
+
 def optimize(config: dict, best_state_path: Path, report_path: Path) -> dict:
     variables = config["variables"]
     specs = config["specs"]
@@ -370,8 +406,7 @@ def optimize(config: dict, best_state_path: Path, report_path: Path) -> dict:
         # Ensure lb <= ub numerically
         ub = np.maximum(ub, lb + 1e-9)
 
-        sol = lsq_linear(A, b, bounds=(lb, ub))
-        step_dir = sol.x
+        step_dir = _solve_bounded_lsq(A, b, lb, ub)
         if float(np.linalg.norm(step_dir, ord=np.inf)) < 1e-6:
             status = "stagnated"
             break
