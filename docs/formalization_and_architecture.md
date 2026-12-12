@@ -120,14 +120,16 @@ Using the pre-characterized LUT $\mathcal{L}_{\mathcal{P}_{\text{tgt}}}$, `pdk_m
      - **Case B ($\mathcal{G}_{\mathcal{R}}$ is topology-locked)**: Invoke `pdk_manifold.py bounds`, verify Theorem 1 physical certificate against numerical convergence limit, and emit `INFEASIBLE: <certificate>`, minimal relaxation $\Delta^*$, and $x_{\text{best}}$.
 
 **Algorithm 2 (Inner Sensitivity Trust-Region Solver — `sensitivity_tr.py`)**
-- Normalize active parameters $x \in [x_{\min}, x_{\max}] \leftrightarrow u \in [0, 1]^d$ (log-scale for positive variables, linear otherwise).
-- Repeat for $k = 0, \dots, K_{\max}-1$ (within evaluation budget $B_{\text{eval}}$):
+- Normalize symmetry-grouped active parameters $x \in [x_{\min}, x_{\max}] \leftrightarrow u \in [0, 1]^d$ (log-scale for positive variables, linear otherwise).
+- Repeat for $k = 0, \dots, K_{\max}-1$ (default $K_{\max}=20$, within evaluation budget $B_{\text{eval}}$, default $45$):
   1. Compute residual vector $r(u_k)$ and penalty $\Phi(u_k) = \sum_i w_i \max(0, r_i(u_k))^2$; stop if $\Phi(u_k) = 0$.
-  2. Estimate Jacobian $J_k \in \mathbb{R}^{m \times d}$ by coordinate finite differences $u_k \pm \delta e_j$ (clipped to $[0, 1]^d$).
-  3. On active/near-active rows $\mathcal{A}_k = \{i : r_i(u_k) > -0.15\}$, solve the bounded damped Gauss–Newton trust-region subproblem:
-     $$\delta u^* = \arg\min_{\|\delta u\|_\infty \le \Delta_k,\, u_k + \delta u \in [0,1]^d} \left\| \sqrt{W_{\mathcal{A}}}\big(r_{\mathcal{A}}(u_k) + J_{\mathcal{A}} \delta u\big) \right\|_2^2 + \mu \|\delta u\|_2^2.$$
-  4. Evaluate backtracking step sizes $\alpha \in \{1.0, 0.5, 0.25\}$; accept first step reducing $\Phi$, update `best_state.json`, and adjust trust radius $\Delta_k$ (grow up to $0.5$ on $>25\%$ reduction, halve otherwise).
-  5. If $\Delta_k < 0.02$ or relative improvement $< \epsilon_{\text{stag}}$, halt and compute Feasibility Cut $\kappa(G)$ (violated constraints, top sensitivities, and opposing gradient pairs $\cos(\nabla r_a, \nabla r_b) < -0.5$).
+  2. Estimate Jacobian $J_k \in \mathbb{R}^{m \times d}$ via parallelizable coordinate finite differences $u_k \pm \delta e_j$ (clipped to $[0, 1]^d$) at $k = 0$, every `refresh_every` accepted steps (default $5$), or when a Broyden step stalls; between refreshes, maintain $J_k$ with $\mathcal{O}(1)$ extra simulation cost via Broyden rank-1 updates (cutting sample complexity from $\mathcal{O}(K d)$ to $\mathcal{O}(d + K)$).
+  3. Solve the exact **Hinge-Quadratic Trust-Region subproblem** via pure-`numpy` coordinate-wise safeguarded Newton/bisection, preserving already-satisfied margins ($r_i + J_i \delta u \le 0$ incurs zero gradient):
+     $$\delta u^* = \arg\min_{\|\delta u\|_\infty \le \Delta_k,\, u_k + \delta u \in [0,1]^d} \frac{1}{2}\sum_{i=1}^m w_i \max\!\big(0,\, r_i(u_k) + J_i \delta u\big)^2 + \frac{\mu}{2}\|\delta u\|_2^2.$$
+  4. Evaluate backtracking step sizes $\alpha \in \{1.0, 0.5, 0.25\}$; accept the first step reducing $\Phi$, apply the Broyden rank-1 update
+     $$J_{k+1} = J_k + \frac{\big(\Delta r_k - J_k \delta u_k\big)\,\delta u_k^\top}{\|\delta u_k\|_2^2},$$
+     update `best_state.json`, and adjust trust radius $\Delta_k$ (grow up to $0.5$ on $>25\%$ reduction, halve otherwise).
+  5. If $\Delta_k < 0.02$ or relative improvement $< \epsilon_{\text{stag}}$ on a fresh Jacobian, halt and compute Feasibility Cut $\kappa(G)$ (violated constraints, top sensitivities, and opposing gradient pairs $\cos(\nabla r_a, \nabla r_b) < -0.5$).
 
 ---
 

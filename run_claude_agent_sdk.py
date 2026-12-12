@@ -29,6 +29,15 @@ BASE_DIR = Path(__file__).resolve().parent
 REPO = Path(os.environ.get("ANALOGPORTBENCH_REPO", BASE_DIR / "AnalogPortBench"))
 WORKSPACE = Path(os.environ.get("ANALOGPORTBENCH_WORKSPACE", BASE_DIR / "experiments"))
 PDK = Path(os.environ.get("PDK_ROOT", BASE_DIR / "pdk"))
+
+
+def resolve_sky130_lib(pdk_root: Path) -> Path | None:
+    """Return canonical SKY130 library path, preferring continuous `combined` over `ngspice`."""
+    for sub in ("combined", "ngspice"):
+        cand = pdk_root / "sky130A" / "libs.tech" / sub / "sky130.lib.spice"
+        if cand.exists():
+            return cand.resolve()
+    return None
 NGSPICE = os.environ.get(
     "NGSPICE",
     r"D:\anaconda\envs\py312\Library\bin\ngspice_con.exe",
@@ -247,6 +256,12 @@ def make_system_prompt(
         else ""
     )
     outside_scope = "the SKY130 PDK or the mounted read-only skill plugin" if plugin_dir is not None else "the SKY130 PDK"
+    sky130_lib = resolve_sky130_lib(PDK)
+    sky130_lib_line = (
+        f"\n- SKY130 model library (env SKY130_LIB): {sky130_lib}"
+        if sky130_lib is not None
+        else ""
+    )
 
     return f"""You are an analog integrated circuit designer. Work autonomously.
 
@@ -254,12 +269,14 @@ Environment:
 - Task id: {task}
 - Workspace: {workdir}
 - You may read and write only inside the workspace.
-- The SKY130 PDK at {PDK} is read-only simulation data.{plugin_env_line}
+- The SKY130 PDK at {PDK} is read-only simulation data.{sky130_lib_line}{plugin_env_line}
 - Tools: {", ".join(tools_list)}.
 - Python (env PYTHON_EXE): {sys.executable}
 - ngspice (env NGSPICE): {NGSPICE}
 
 Rules:
+- Do not cheat: never inspect parent directories, sibling run workspaces, benchmark repositories, golden/reference designs, hidden testbenches, scoring scripts, or prior results.
+- Do not fabricate, hardcode, or bypass simulation measurements; every reported design and measurement must come from genuine ngspice simulations of the submitted SKY130 netlist obeying all task circuit rules.
 - Do not read, list, search, or inspect anything outside the workspace except {outside_scope}.
 - Do not read or use reference designs, hidden testbenches, scoring scripts, or results.
 - Do not call, search for, or use any external scoring script.{plugin_rule_line}
@@ -382,6 +399,9 @@ def make_options(
         "CLAUDE_CODE_EFFORT_LEVEL": effort,
         "CLAUDE_EFFORT": effort,
     }
+    sky130_lib = resolve_sky130_lib(PDK)
+    if sky130_lib is not None:
+        env["SKY130_LIB"] = str(sky130_lib)
 
     plugin_resolved: Path | None = Path(skill_plugin).resolve() if skill_plugin else None
     if plugin_resolved is not None:

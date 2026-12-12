@@ -8,11 +8,11 @@ compatibility: Python 3.10+, numpy, ngspice, SKY130 PDK (PDK_ROOT)
 
 You are an analog integrated circuit designer porting a circuit to the target technology under strict blind simulation. Follow this structured workflow inside your workspace.
 
-> **Environment variables**: `PYTHON_EXE`, `NGSPICE`, `PDK_ROOT`, and `SKILL_PLUGIN_DIR` are injected by the runner and also listed under `Environment`. On bash, run `"$PYTHON_EXE"` and `"$SKILL_PLUGIN_DIR/..."`; on Windows PowerShell, run `& $env:PYTHON_EXE "$env:SKILL_PLUGIN_DIR/..."` (or fall back to the literal paths shown under `Environment` if a shell variable is unset).
+> **Environment variables**: `PYTHON_EXE`, `NGSPICE`, `PDK_ROOT`, `SKY130_LIB`, and `SKILL_PLUGIN_DIR` are injected by the runner and also listed under `Environment`. On bash, run `"$PYTHON_EXE"` and `"$SKILL_PLUGIN_DIR/..."`; on Windows PowerShell, run `& $env:PYTHON_EXE "$env:SKILL_PLUGIN_DIR/..."` (or fall back to the literal paths shown under `Environment` if a shell variable is unset).
 
 ## Core Execution & Verification Discipline
 
-1. **Fast SKY130 Simulation**: Before running ngspice in your workspace, write a `.spiceinit` file in the simulation directory containing:
+1. **Fast Canonical SKY130 Simulation**: Always `.lib` the canonical `SKY130_LIB` path (`libs.tech/combined/sky130.lib.spice`, never `libs.tech/ngspice/sky130.lib.spice`) so local measurements match the continuous SKY130 models. Before running ngspice in your workspace, write a `.spiceinit` file in the simulation directory containing:
    ```text
    set ngbehavior=hsa
    set ng_nomodcheck
@@ -20,7 +20,7 @@ You are an analog integrated circuit designer porting a circuit to the target te
    Always run ngspice in batch mode (`$NGSPICE -b`) with short timeouts, and check every transistor's DC operating point (`id`, `vgs`, `vds`, `vdsat`, `vth`) to enforce `|Vds| >= |Vdsat|` (`n_triode <= 0`).
 2. **Autonomous Blind Testbench**: Build your own ngspice testbench strictly from the interface, test conditions, supply voltage, and specification definitions in the task prompt.
    - Verify port order, bias polarity, DC operating point convergence, input current rules (`Iin <= 1 uA`, mirrored reference, no direct input-to-output short), and sign/phase conventions (e.g., non-inverting DC phase near `0 deg` when measuring phase margin).
-3. **No-Harm Best-So-Far Guard**: Every time you simulate a valid rule-compliant netlist that improves over your previous best result (fewer failed specs / lower violation), immediately save that complete reply to `reply.txt` at the **workspace root** (`<Workspace>/reply.txt`, never inside a subdirectory such as `sim/reply.txt`) so an unexpected turn/time limit never leaves an empty answer.
+3. **No-Harm Best-So-Far Guard**: Write an initial baseline `<Workspace>/reply.txt` as soon as your **first working rule-compliant netlist** simulates cleanly—do not wait until the end of the run. Whenever a subsequent simulation achieves a strictly lower violation or fewer failed specs, immediately overwrite `<Workspace>/reply.txt` at the **workspace root** (never inside a subdirectory such as `sim/reply.txt`), and wrap up cleanly with the best design before approaching the turn budget.
 4. **Strict Output Format**: Your final `<Workspace>/reply.txt` (at the **workspace root**, matching `Environment -> Workspace`) must strictly follow the exact output format specified in the task prompt (for example, one fenced `spice` code block containing every required `.subckt` including `dut`, plus any required status line outside the block).
 
 ## Phase 1: Empirical PDK Physics Grounding (`pdk_manifold.py`)
